@@ -178,8 +178,102 @@ Verification:
   on): lab 100 FPS with `qualify_seconds`, Play default, GPU path with photo
   and take, and `tools\orientation-matrix.ps1` with screenshots off.
 
-## Phase 3 (after): more camera-emulation work
+## Phase 3 (current): OV9281 appearance emulation
 
-Builds on the GPU transform stage (`gpu/GlTransformPipeline`) and the research
-brief in `CAMERA_EMULATION_AND_ML_RESEARCH_PROMPT.md`. Out of scope for this
-pass. Phase 1 should keep the GPU stage's insertion point clean.
+### Decisions (user, 2026-11-17)
+
+| Topic | Decision |
+| --- | --- |
+| First deliverable | **OV9281 appearance profile**, real time on the phone. |
+| Calibration hardware | **None yet.** The first profile uses datasheet and published values, labelled *uncalibrated*, with hooks for paired calibration later. |
+| Research | Start from `CAMERA_EMULATION_RESEARCH.md`, then run **broadened research** (the brief plus the open questions below), then **rescope** from the findings. |
+| Placement | **On the phone, real time**, inside the existing GPU transform stage, recorded straight to MP4 at 100 FPS. |
+
+### Research outcome (2026-11-17)
+
+Report: `reports/OV9281 phone emulation scoping.md` (notes in
+`research_notes/OV9281 phone emulation scoping/`). Findings that changed the
+scope:
+
+1. **The Arducam B0332 board has no IR-cut filter.** The real module records
+   near-infrared light that the phone never sees. Emulation is faithful only
+   under low-NIR lighting; IR-illuminated and outdoor scenes are out of scope.
+2. **The module reaches 100–120 FPS only as 8-bit MJPEG** through a bridge
+   chip with gamma, sharpening, and auto-exposure. The target is a processed
+   8-bit image, so the phone's lack of RAW matters much less.
+3. **High-speed sessions forbid RAW, manual exposure, and linear tone curves**
+   (framework code). Exposure, and therefore motion blur, cannot be matched.
+   The report's escape hatch, a regular session at 100–120 FPS, is already
+   measured closed on this phone (regular sessions top out at 60 FPS).
+4. **No public radiometric data exists for the OV9281.** Noise and spectral
+   values are back-derived from datasheet dB figures (full well ≈ 6,300 e⁻,
+   read noise ≈ 2.5 e⁻, QE(940)/QE(850) ≈ 0.45) and must be labelled
+   uncalibrated.
+5. **GPU cost is not the constraint** (estimated 0.3–1.0 ms for the whole
+   chain on a flagship Adreno). The existing pass's 1.5–3.5 ms are whole-frame
+   wall-clock times, not GPU time, so the pass should be measured first.
+
+### Rescoped plan (replaces the draft scope)
+
+Order of work on the phone:
+
+1. **3a: Instrumentation.** GPU timer queries (`EXT_disjoint_timer_query`)
+   around each GL pass. Per-frame logging of `SENSOR_EXPOSURE_TIME`,
+   `SENSOR_SENSITIVITY`, `SENSOR_ROLLING_SHUTTER_SKEW`, and whether
+   `TONEMAP_CURVE` is populated in the high-speed session. Compute the phone's
+   field of view in each high-speed mode from its intrinsics and the mode's
+   crop. If it is narrower than 70°, the target FOV is not reachable and the
+   app must say so.
+2. **3b: Profile and pipeline structure (review item C3).** A versioned
+   `EmulationProfile` (pure Kotlin, unit-tested): every parameter from the
+   report's table with its value, range, source tag (`Doc`/`Meas`/`Phys`/`Est`)
+   and confidence. Calibration changes data, not code: an optional profile
+   file in the app's external files directory overrides the built-in one, and
+   launch extras override single parameters for sweeps. The GPU stage splits
+   into a geometry pass and a photometric pass, keeping the sensor-timestamp
+   guarantee.
+3. **3c: Geometry.** Replace the crop/scale quad with a warped mesh (about
+   64x40): 70° HFOV (fx ≈ 914 px), 1280x720 with a switchable top or centre
+   crop, placeholder Brown–Conrady distortion. Mesh vertices keep full float
+   precision (no RG16F remap textures).
+4. **3d: Mono photometric pass.** With AE/AWB locked: approximate
+   linearization (reported tone curve when present, otherwise an sRGB-like
+   inverse), fitted RGB→mono weights (not the camera's Y plane), target
+   vignetting, optional 3x3 PSF, OV9281-style gamma, mild sharpening, 8-bit
+   quantization, neutral chroma for the encoder.
+5. **3e: Product surface.** "OV9281-compatible (uncalibrated)" as an Output
+   choice. The HUD and evidence lines name the profile ID, version, and
+   calibration status. Every take logs the exposure mismatch (phone exposure
+   versus the target's). The UI states the hard limits: no NIR, no global
+   shutter under fast motion, no trigger timing.
+6. **3f: Gyro rolling-shutter rotation correction** folded into the geometry
+   mesh, using the logged skew and gyro–frame time alignment. It can only
+   correct rotation, not translation or moving objects.
+7. **3g: Sensitivity-sweep harness.** Script recording emulated clips across
+   each uncertain parameter's range. Running the downstream pipelines on them
+   is outside this repository and needs the downstream teams.
+
+Deferred until a real module exists: physically scaled noise synthesis and
+fixed-pattern noise; measured or spatially varying PSF; MJPEG artifact
+emulation; exposure-bracketed tone-curve calibration and local-tone-mapping
+check; auto-exposure dynamics; the paired-rig equivalence study; a direct USB
+(libusb/libuvc) capture spike of the real module on the phone.
+
+Stopped: RAW, linear Y, or manual tone curves in high-speed sessions; vendor
+session modes; on-device learned de-rendering; learned or dense-flow
+rolling-shutter correction in the real-time path; unpaired image translation
+(CycleGAN-style) for geometric consumers; synthesizing NIR from RGB; using the
+camera's Y plane as OV9281 mono; the AOSP external-camera HAL as a 100 FPS
+route; RG16F absolute remap textures.
+
+Needs the user (outside the code):
+
+- Buy an Arducam B0332 (the no-microphone variant) for calibration and
+  validation; one day on a Linux PC with `v4l2-ctl` settles the frame rate,
+  crop placement, exposure default, and timestamp validity.
+- Ask the downstream teams which SKU/filter they use, under what lighting
+  (any IR?), and at what exposure and frame rate their pipelines were tuned.
+
+Known physical limits (stated in the UI and docs): no NIR response, no true
+global shutter under fast motion, no hardware trigger/strobe timing, motion
+blur set by the phone's auto-exposure.
