@@ -2,8 +2,10 @@ package com.sam6fa50.protocam
 
 import android.annotation.SuppressLint
 import android.graphics.ImageFormat
+import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
@@ -19,6 +21,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
+import android.view.Surface
 import java.io.File
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -36,8 +39,49 @@ internal data class RawProbeRequest(
     val iso: Int?,
     /** Lab-only typed vendor parameters, e.g. `EnableIdealRAW=1;RawCbSourceType=1`. */
     val vendorSpec: String?,
-    val saveDng: Boolean
+    val saveDng: Boolean,
+    /** Only ask the service/HAL to configure the streams (lab); nothing streams. */
+    val configureOnly: Boolean = false,
+    /** Adds a PRIVATE (SurfaceTexture) output of this size, as high-speed sessions need. */
+    val privateSize: CaptureResolution? = null,
+    /** Leaves the RAW output out (a control for configure-only tests). */
+    val omitRaw: Boolean = false,
+    /**
+     * Lab: stream RAW in a constrained high-speed session. A normal session
+     * is opened with the PRIVATE output, the device is reconfigured with RAW
+     * added (the service and HAL accept it; only the app-side check refuses),
+     * and RAW is added to the framework-generated burst.
+     */
+    val forceHighSpeed: Boolean = false
 )
+
+/** Lab-only framework access for the RAW probe (objective P1). Null in Play. */
+internal interface LabCameraHooks {
+    /** Configure streams through the service without the app-side checks; outcome text. */
+    fun configure(
+        device: CameraDevice,
+        outputs: List<OutputConfiguration>,
+        operatingMode: Int,
+        sessionParameters: CaptureRequest
+    ): String
+
+    /** Adds [surface] as a target of already-built requests. */
+    fun addTarget(requests: List<CaptureRequest>, surface: Surface)
+
+    /**
+     * Configures [outputs] in constrained high-speed mode, then wraps the
+     * configured device in the framework's own high-speed session class, as
+     * `createCaptureSession` does after a successful configure. [callback]
+     * receives `onConfigured`. Returns null on success, else the reason.
+     */
+    fun createHighSpeedSession(
+        device: CameraDevice,
+        outputs: List<OutputConfiguration>,
+        sessionParameters: CaptureRequest,
+        executor: Executor,
+        callback: CameraCaptureSession.StateCallback
+    ): String?
+}
 
 /** A vendor key and the typed value to set in session parameters and requests. */
 internal typealias VendorSetting = Pair<CaptureRequest.Key<Any>, Any>
@@ -55,6 +99,7 @@ internal class RawProbe(
     private val request: RawProbeRequest,
     private val vendorSettings: List<VendorSetting>,
     private val outputDir: File,
+    private val labHooks: LabCameraHooks?,
     private val onFinished: (String) -> Unit
 ) {
     private companion object {
@@ -79,6 +124,8 @@ internal class RawProbe(
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    private var privateReader: ImageReader? = null
+    private var privateSurface: Surface? = null
     private var startNs = 0L
     private var firstTimestamp = -1L
     private var lastTimestamp = -1L
@@ -87,6 +134,11 @@ internal class RawProbe(
     private var minDelta = Long.MAX_VALUE
     private var maxDelta = 0L
     private var failures = 0
+    private var bufferLost = 0
+    private var firstImageTs = -1L
+    private var lastImageTs = -1L
+    private var minImageDelta = Long.MAX_VALUE
+    private var maxImageDelta = 0L
     private var statsTaken = 0
     private var lastStats: RawStats? = null
     private var dngPath: String? = null
@@ -116,8 +168,24 @@ internal class RawProbe(
                         "size=${size.width}x${size.height} minFrameDurationNs=$minDuration " +
                         "sessionType=0x${Integer.toHexString(request.sessionType)} " +
                         "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${describe(it.second)}" }}] " +
-                        "manual=${request.exposureNs != null}"
+                        "manual=${request.exposureNs != null} configureOnly=${request.configureOnly} " +
+                        "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw}"
             )
+            request.privateSize?.let { private ->
+                // Released at once: an unconsumed output would starve the camera of
+                // buffers. Video-encoder usage: high-speed configurations need a
+                // preview or video consumer.
+                privateReader = ImageReader.newInstance(
+                    private.width,
+                    private.height,
+                    ImageFormat.PRIVATE,
+                    4,
+                    HardwareBuffer.USAGE_VIDEO_ENCODE or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+                ).apply {
+                        setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, handler)
+                        privateSurface = surface
+                    }
+            }
             reader = ImageReader.newInstance(size.width, size.height, request.format, 4).apply {
                 setOnImageAvailableListener({ onImage(it) }, handler)
             }
@@ -134,7 +202,13 @@ internal class RawProbe(
     }
 
     private fun buildRequest(device: CameraDevice, minDuration: Long): CaptureRequest.Builder =
-        device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+        device.createCaptureRequest(
+            if (request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED) {
+                CameraDevice.TEMPLATE_RECORD
+            } else {
+                CameraDevice.TEMPLATE_PREVIEW
+            }
+        ).apply {
             val exposure = request.exposureNs
             if (exposure != null) {
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -142,18 +216,52 @@ internal class RawProbe(
                 set(CaptureRequest.SENSOR_SENSITIVITY, request.iso ?: 100)
                 set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(minDuration, exposure))
             } else {
-                val fastest = (1_000_000_000L / minDuration).toInt()
-                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fastest, fastest))
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, targetRange(minDuration))
             }
             vendorSettings.forEach { (key, value) -> set(key, value) }
         }
 
+    /** High-speed sessions need the private size's fastest fixed range; otherwise RAW's own rate. */
+    private fun targetRange(minDuration: Long): Range<Int> {
+        val private = request.privateSize
+        if (request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED && private != null) {
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            runCatching { map?.getHighSpeedVideoFpsRangesFor(private.toSize()) }.getOrNull()
+                ?.filter { it.lower == it.upper }?.maxByOrNull { it.upper }?.let { return it }
+        }
+        val fastest = (1_000_000_000L / minDuration).toInt()
+        return Range(fastest, fastest)
+    }
+
+    private fun outputSurfaces(): List<Surface> = buildList {
+        if (!request.omitRaw) add(requireNotNull(reader).surface)
+        privateSurface?.let(::add)
+    }
+
     private fun configure(device: CameraDevice, minDuration: Long) {
-        val surface = requireNotNull(reader).surface
+        val outputs = outputSurfaces().map(::OutputConfiguration)
+        if (request.configureOnly) {
+            val params = buildRequest(device, minDuration).build()
+            val outcome = labHooks?.configure(device, outputs, request.sessionType, params)
+                ?: "configure-only needs the lab build"
+            Log.i(
+                TAG,
+                "> RAW kind=configure camera=${request.cameraId} " +
+                        "sessionType=0x${Integer.toHexString(request.sessionType)} " +
+                        "raw=${!request.omitRaw} privateSize=${request.privateSize?.tag ?: "none"} " +
+                        "aeRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} outcome{$outcome}"
+            )
+            finish(null, "RAW configure: $outcome")
+            return
+        }
+        if (request.forceHighSpeed) {
+            configureForcedHighSpeed(device, minDuration)
+            return
+        }
         val configuration = try {
             SessionConfiguration(
                 request.sessionType,
-                listOf(OutputConfiguration(surface)),
+                outputs,
                 executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(configured: CameraCaptureSession) {
@@ -177,10 +285,52 @@ internal class RawProbe(
         }
     }
 
-    private fun startStreaming(device: CameraDevice, configured: CameraCaptureSession, minDuration: Long) {
-        val builder = buildRequest(device, minDuration).apply { addTarget(requireNotNull(reader).surface) }
-        startNs = System.nanoTime()
-        configured.setRepeatingRequest(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+    private fun configureForcedHighSpeed(device: CameraDevice, minDuration: Long) {
+        val hooks = labHooks ?: return finish("forced high speed needs the lab build")
+        val private = privateSurface ?: return finish("forced high speed needs raw_private_size")
+        if (request.sessionType != SessionConfiguration.SESSION_HIGH_SPEED) {
+            return finish("forced high speed needs raw_session_type 1")
+        }
+        val params = buildRequest(device, minDuration).build()
+        val failure = hooks.createHighSpeedSession(
+            device,
+            outputSurfaces().map(::OutputConfiguration),
+            params,
+            executor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(configured: CameraCaptureSession) {
+                    // A failed setup has already finished and closed the camera.
+                    if (finished) return
+                    session = configured
+                    val highSpeed = configured as? CameraConstrainedHighSpeedCaptureSession
+                        ?: return finish("wrapped session is not high speed: ${configured.javaClass.name}")
+                    val base = buildRequest(device, minDuration).apply { addTarget(private) }.build()
+                    val burst = highSpeed.createHighSpeedRequestList(base)
+                    if (!request.omitRaw) hooks.addTarget(burst, requireNotNull(reader).surface)
+                    Log.i(
+                        TAG,
+                        "> RAW kind=burst size=${burst.size} " +
+                                "aeRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
+                                "rawInRequests=${!request.omitRaw}"
+                    )
+                    startNs = System.nanoTime()
+                    try {
+                        highSpeed.setRepeatingBurst(burst, captureCallback, handler)
+                    } catch (error: RuntimeException) {
+                        return finish("setRepeatingBurst threw ${error.javaClass.simpleName}: ${error.message}")
+                    }
+                    handler.postDelayed({ finish(null) }, request.seconds * 1000L)
+                }
+
+                override fun onConfigureFailed(failed: CameraCaptureSession) =
+                    finish("wrapped high-speed session reported configure failure")
+            }
+        )
+        Log.i(TAG, "> RAW kind=forced-session outputs=${outputSurfaces().size} outcome{${failure ?: "created"}}")
+        if (failure != null) finish(failure)
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                 val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
                 // Cadence from sensor timestamps: images may be skipped while statistics run.
@@ -200,7 +350,16 @@ internal class RawProbe(
             override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
                 failures++
             }
-        }, handler)
+
+            override fun onCaptureBufferLost(s: CameraCaptureSession, r: CaptureRequest, target: Surface, frame: Long) {
+                bufferLost++
+            }
+        }
+
+    private fun startStreaming(device: CameraDevice, configured: CameraCaptureSession, minDuration: Long) {
+        val builder = buildRequest(device, minDuration).apply { outputSurfaces().forEach(::addTarget) }
+        startNs = System.nanoTime()
+        configured.setRepeatingRequest(builder.build(), captureCallback, handler)
         handler.postDelayed({ finish(null) }, request.seconds * 1000L)
     }
 
@@ -223,6 +382,13 @@ internal class RawProbe(
         image.use { frame ->
             if (finished) return
             images++
+            val ts = frame.timestamp
+            if (firstImageTs < 0) firstImageTs = ts
+            if (lastImageTs >= 0) {
+                minImageDelta = minOf(minImageDelta, ts - lastImageTs)
+                maxImageDelta = maxOf(maxImageDelta, ts - lastImageTs)
+            }
+            lastImageTs = ts
             val elapsedS = (System.nanoTime() - startNs) / 1e9
             val due = statsTaken < STATS_SAMPLES &&
                     elapsedS >= (statsTaken + 1) * request.seconds / (STATS_SAMPLES + 1.0)
@@ -262,7 +428,7 @@ internal class RawProbe(
         }.onFailure { error -> Log.w(TAG, "> RAW DNG write failed: ${error.message}") }
     }
 
-    private fun finish(error: String?) {
+    private fun finish(error: String?, summary: String? = null) {
         if (finished) return
         finished = true
         val elapsedS = if (startNs > 0) (System.nanoTime() - startNs) / 1e9 else 0.0
@@ -274,15 +440,27 @@ internal class RawProbe(
             "> RAW kind=result camera=${request.cameraId} format=${formatName(request.format)} " +
                     "frames=$frames images=$images elapsedS=${"%.2f".format(elapsedS)} fps=${"%.3f".format(fps)} " +
                     "deltaNs=[${if (frames > 1) minDelta else 0},$maxDelta] failures=$failures " +
+                    "bufferLost=$bufferLost imageFps=${"%.3f".format(imageFps())} " +
+                    "imageDeltaNs=[${if (images > 1) minImageDelta else 0},$maxImageDelta] " +
                     "firstResult{${firstResultLine ?: "none"}} " +
                     "stats{${lastStats?.compact() ?: "none"}} dng=${dngPath ?: "none"}"
         }
-        if (error != null) Log.e(TAG, line) else Log.i(TAG, line)
+        if (summary == null) {
+            if (error != null) Log.e(TAG, line) else Log.i(TAG, line)
+        }
         runCatching { session?.close() }
         runCatching { camera?.close() }
         runCatching { reader?.close() }
+        runCatching { privateReader?.close() }
         thread.quitSafely()
-        onFinished(if (error != null) "RAW probe failed: $error" else "RAW probe: ${"%.1f".format(fps)} FPS")
+        onFinished(
+            summary ?: if (error != null) "RAW probe failed: $error" else "RAW probe: ${"%.1f".format(fps)} FPS"
+        )
+    }
+
+    private fun imageFps(): Double {
+        val span = (lastImageTs - firstImageTs) / 1e9
+        return if (images > 1 && span > 0) (images - 1) / span else 0.0
     }
 
     private fun describe(value: Any): String = when (value) {

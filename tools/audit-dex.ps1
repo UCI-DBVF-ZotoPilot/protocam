@@ -36,7 +36,11 @@ $forbiddenInPlay = @(
     'VendorKeyCatalog',
     'QualcommHfrProbeBackend',
     'CustomHFRConfigurations',
-    'ExactRangeMutation'
+    'ExactRangeMutation',
+    'ConfigureOnlyProbe',
+    'configureStreamsChecked',
+    'mSurfaceSet',
+    'CameraConstrainedHighSpeedCaptureSessionImpl'
 )
 # Strings that must appear in the lab DEX files (proves the audit can see them).
 $requiredInLab = @(

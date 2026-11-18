@@ -584,15 +584,39 @@ the routes listed.
     means and per-channel brightest-pixel positions, so an IR remote in
     frame gives its channel mix directly.
 
+  - **RAW in a high-speed session, past the in-app check** (lab
+    `ConfigureOnlyProbe`, 2026-11-17; logs `test-logs/3p_k*.log` and
+    `test-logs/3p_s*.log`):
+
+    | Test | Result |
+    | --- | --- |
+    | K1–K4, configure only (`configureStreamsChecked` via HiddenApiBypass, camera 2) | The service and HAL **accepted** all four: 1280x720 preview-type alone in high speed; **RAW 4096x3072 + 1280x720 in high speed at `[240,240]`**; RAW alone in high speed; RAW + 1280x720 in a regular session. The `Surface format(32)` rejection is purely app-side. |
+    | Reconfigure an open high-speed session to add RAW | HAL error `-38` (Function not implemented). RAW must be in the first configuration. |
+    | 1280x720 `PRIVATE` `ImageReader` with no video or preview usage, high speed | HAL error `-38`. High-speed configurations need a preview or video consumer. With `USAGE_VIDEO_ENCODE` it is accepted. |
+    | Configure RAW + 1280x720, then wrap it in the framework's high-speed session class (constructed via reflection) | The session object works and reports `onConfigured`. Assigning it to `CameraDeviceImpl.mCurrentSession` is refused on this build (field type mismatch), so that link is skipped. |
+    | S7: that wrapped path with 1280x720 only (control) | Streams, but at 7.5 results/s (133 ms apart, burst of 4, 33.3 ms frame duration), not 240. The hand-built path does not yet get the HAL's HFR batching. |
+    | **S8: wrapped path with RAW_SENSOR + 1280x720** | **Every capture failed:** 56 failures and 112 lost buffers, 0 frames of either stream. |
+    | S9: the same with RAW10 | Every capture failed: 88 failures and 176 lost buffers. |
+
+    **Reading:** the app-side check is the only *declared* barrier. The
+    HAL's high-speed configuration accepts a RAW stream, but its pipeline
+    produces nothing once RAW is in the requests. The likely cause is that
+    the HFR use case has no RAW output port. RAW in high speed therefore
+    needs the HAL's own RAW path, not a framework bypass alone.
+
   - **Next P1 steps:**
-    1. Configure-only test of RAW in a high-speed session. Bypass the
-       in-app check via HiddenApiBypass (call the camera device's private
-       configure path directly), and log whether the camera service and HAL
-       accept RAW at a high-speed size. Stream only if they accept it.
-    2. Smaller or cropped RAW in regular sessions. The sensor modes include
+    1. Find out why the wrapped control path runs at 7.5 results/s. Compare
+       request metadata with a normal 240 FPS session, test with the
+       `mCurrentSession` link set some other way, and try the encoder-surface
+       consumer the capture controller uses. Then retry RAW on a path that
+       demonstrably runs at 240.
+    2. RAW from the HFR pipeline's own tap: the `RawCb*` / `IdealRaw`
+       contract in publicly released CHI code, and `RAW_PRIVATE` as the
+       stream format.
+    3. Smaller or cropped RAW in regular sessions. The sensor modes include
        4096x2304@60 and 2048x1152@240 readouts, but no RAW stream size other
        than 4096x3072 is advertised. Try vendor crop and binning controls.
-    3. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
+    4. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
        `IdealRaw`) contract before setting more values: `EnableIdealRAW`
        crashed the HAL.
 - **P2: NIR sensitivity of this phone's cameras.** **Some NIR response

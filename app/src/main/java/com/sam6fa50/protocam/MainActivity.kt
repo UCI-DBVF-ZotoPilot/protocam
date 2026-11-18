@@ -414,7 +414,13 @@ class MainActivity : ComponentActivity() {
         setHeadline("RAW probe running…")
         val (settings, problems) = CaptureBackendRegistry.rawVendorSettings(request.vendorSpec)
         problems.forEach { problem -> Log.w(TAG, "> RAW vendor: $problem") }
-        RawProbe(manager, request, settings, File(filesDir, "raw")) { summary ->
+        RawProbe(
+            manager,
+            request,
+            settings,
+            File(filesDir, "raw"),
+            CaptureBackendRegistry.labCameraHooks()
+        ) { summary ->
             runOnUiThread { if (!destroyed) setHeadline(summary) }
         }.start()
     }

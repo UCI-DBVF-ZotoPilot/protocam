@@ -77,6 +77,10 @@ internal data class LaunchRequest(
         const val EXTRA_RAW_ISO = "raw_iso"
         const val EXTRA_RAW_VENDOR = "raw_vendor"
         const val EXTRA_RAW_DNG = "raw_dng"
+        const val EXTRA_RAW_CONFIGURE_ONLY = "raw_configure_only"
+        const val EXTRA_RAW_PRIVATE_SIZE = "raw_private_size"
+        const val EXTRA_RAW_OMIT = "raw_omit"
+        const val EXTRA_RAW_FORCE_HIGH_SPEED = "raw_force_hs"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
 
@@ -94,7 +98,14 @@ internal data class LaunchRequest(
                 exposureNs = intent.getLongExtra(EXTRA_RAW_EXPOSURE_NS, 0L).takeIf { it > 0L },
                 iso = intent.getIntExtra(EXTRA_RAW_ISO, 0).takeIf { it > 0 },
                 vendorSpec = intent.getStringExtra(EXTRA_RAW_VENDOR)?.takeIf { it.isNotBlank() },
-                saveDng = intent.getBooleanExtra(EXTRA_RAW_DNG, true)
+                saveDng = intent.getBooleanExtra(EXTRA_RAW_DNG, true),
+                configureOnly = intent.getBooleanExtra(EXTRA_RAW_CONFIGURE_ONLY, false),
+                privateSize = intent.getStringExtra(EXTRA_RAW_PRIVATE_SIZE)?.let { text ->
+                    val parts = text.lowercase().split('x').mapNotNull { it.trim().toIntOrNull() }
+                    if (parts.size == 2 && parts.all { it > 0 }) CaptureResolution(parts[0], parts[1]) else null
+                },
+                omitRaw = intent.getBooleanExtra(EXTRA_RAW_OMIT, false),
+                forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false)
             )
         }
 
