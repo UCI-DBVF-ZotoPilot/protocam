@@ -53,7 +53,9 @@ internal object HfrConfigTable {
 internal class QualcommHfrProbeBackend(
     override val id: String,
     private val burstCopies: Int,
-    private val durationControl: DurationControl = DurationControl.NONE
+    private val durationControl: DurationControl = DurationControl.NONE,
+    /** `ForceSensorMode` session parameter (sensor-mode table position), or null. */
+    private val forceSensorMode: Int? = null
 ) : CaptureBackend {
     enum class DurationControl {
         NONE,
@@ -72,6 +74,7 @@ internal class QualcommHfrProbeBackend(
         const val OVERRIDE_SENSOR_FRAME_DURATION_KEY_NAME =
             "org.quic.camera.manualExposure.overrideSensorFrameDuration"
         const val DYNAMIC_FPS_KEY_NAME = "org.codeaurora.qcamera3.sessionParameters.dynamicFPSConfig"
+        const val FORCE_SENSOR_MODE_KEY_NAME = "org.codeaurora.qcamera3.sessionParameters.ForceSensorMode"
     }
 
     override val version = 1
@@ -145,7 +148,8 @@ internal class QualcommHfrProbeBackend(
             sessionFpsRange = exact,
             effectiveFps = fps.toDouble(),
             detail = "probe=vendor-hfr, generatedFrom=$advertised, burstCopies=$copies, " +
-                    "durationControl=$durationControl, frameDurationNs=$durationNs",
+                    "durationControl=$durationControl, frameDurationNs=$durationNs, " +
+                    "forceSensorMode=${forceSensorMode ?: "off"}",
             backendState = ProbeState(exact, copies, durationNs)
         )
     }
@@ -156,6 +160,9 @@ internal class QualcommHfrProbeBackend(
         plan: HighSpeedCapturePlan
     ) {
         val durationNs = (plan.backendState as? ProbeState)?.frameDurationNs ?: return
+        forceSensorMode?.let { mode ->
+            builder.set(CaptureRequest.Key(FORCE_SENSOR_MODE_KEY_NAME, ByteArray::class.java), byteArrayOf(mode.toByte()))
+        }
         when (durationControl) {
             DurationControl.NONE -> Unit
             DurationControl.VENDOR -> {

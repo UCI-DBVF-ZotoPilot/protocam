@@ -101,7 +101,9 @@ internal class CaptureMeasurement(
                 TAG,
                 "> Received first high-speed capture result: " +
                         "${config.backend.captureResultState(result)}, fov=$fieldOfView, " +
-                        "tonemap=$tonemap, ${config.modeTag()}"
+                        "tonemap=$tonemap, zoomRatio=${result.get(CaptureResult.CONTROL_ZOOM_RATIO)}, " +
+                        "activePhysicalId=${result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)}, " +
+                        config.modeTag()
             )
         }
         result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let(exposureNs::add)

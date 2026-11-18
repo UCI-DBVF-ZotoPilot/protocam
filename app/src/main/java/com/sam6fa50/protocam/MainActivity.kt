@@ -36,6 +36,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.createBitmap
 import com.sam6fa50.protocam.emulation.EmulationProfile
 import com.sam6fa50.protocam.emulation.EmulationProfiles
+import com.sam6fa50.protocam.emulation.Param
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
 import com.sam6fa50.protocam.ui.CameraActions
 import com.sam6fa50.protocam.ui.CameraScreen
@@ -372,6 +373,12 @@ class MainActivity : ComponentActivity() {
                     .onFailure { error -> Log.e(TAG, "> Capability dump failed", error) }
             }
         }
+        launch.rawProbe?.let { probe ->
+            // The RAW probe owns the camera; no mode detection or high-speed capture.
+            detectionFinished = true
+            startRawProbe(probe)
+            return
+        }
         detectionExecutor.execute {
             val outcome = runCatching {
                 when (val selection = CaptureBackendRegistry.select(manager, requestedBackendId)) {
@@ -397,6 +404,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun startRawProbe(request: RawProbeRequest) {
+        if (!hasCameraPermission()) {
+            setHeadline("RAW probe needs the camera permission")
+            return
+        }
+        setHeadline("RAW probe running…")
+        val (settings, problems) = CaptureBackendRegistry.rawVendorSettings(request.vendorSpec)
+        problems.forEach { problem -> Log.w(TAG, "> RAW vendor: $problem") }
+        RawProbe(manager, request, settings, File(filesDir, "raw")) { summary ->
+            runOnUiThread { if (!destroyed) setHeadline(summary) }
+        }.start()
     }
 
     private fun onCatalogReady(selectedBackend: CaptureBackend, detectedCatalog: ModeCatalog) {
@@ -497,10 +517,15 @@ class MainActivity : ComponentActivity() {
     private fun resolveOutput(request: OutputRequest, mode: ModeChoice): OutputSpec {
         val width = request.width
         val height = request.height
-        var resolution = if (width != null && height != null) {
-            CaptureResolution(width, height)
-        } else {
-            mode.resolution
+        val profile = request.profileId?.let { id -> resolveProfile(id, request.profileParams) }
+        // A profile brings its own output size (1280x720 for the OV9281) unless one is given.
+        var resolution = when {
+            width != null && height != null -> CaptureResolution(width, height)
+            profile != null -> CaptureResolution(
+                profile[Param.OUTPUT_WIDTH].toInt(),
+                profile[Param.OUTPUT_HEIGHT].toInt()
+            )
+            else -> mode.resolution
         }
         EncoderCapabilities.rejectionReason(resolution, mode.fps)?.let { reason ->
             val aligned = EncoderCapabilities.align(resolution)
@@ -528,7 +553,7 @@ class MainActivity : ComponentActivity() {
             effect = request.effect,
             testPattern = request.testPattern,
             forceGpu = request.forceGpu,
-            profile = request.profileId?.let { id -> resolveProfile(id, request.profileParams) }
+            profile = profile
         )
     }
 
@@ -594,7 +619,8 @@ class MainActivity : ComponentActivity() {
             output = selectedOutput ?: OutputSpec.direct(mode.resolution),
             cadence = modes.cadence(mode.cameraId, mode.fps) ?: return,
             options = launch.run,
-            explicitMode = mode.explicit
+            explicitMode = mode.explicit,
+            zoomRatio = launch.zoomRatio
         )
         activeConfig = config
         captureReady = false

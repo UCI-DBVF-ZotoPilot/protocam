@@ -522,12 +522,20 @@ internal class CameraSessionController(
         if (cfg.usesGpu) {
             // camera -> GPU SurfaceTexture -> encoder (output size) + preview
             val recorder = createVideoRecorder(cfg.output.resolution, fps, plan.effectiveFps)
+            // High-speed streams use the full array as crop region (3a), so the
+            // stream's field of view follows from the optics alone.
+            val sourceFov = CameraOptics.from(characteristics)?.let { optics ->
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.let { active ->
+                    FieldOfView.of(optics, active, source.width, source.height)
+                }
+            }
             val pipeline = GlTransformPipeline(
                 source = source,
                 output = cfg.output,
                 encoderSurface = recorder.inputSurface,
                 fps = fps,
                 effectiveFps = plan.effectiveFps,
+                sourceFov = sourceFov,
                 listener = gpuListener
             )
             gpuPipeline = pipeline
@@ -616,6 +624,7 @@ internal class CameraSessionController(
             CameraDevice.TEMPLATE_RECORD
         ).apply {
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.sessionFpsRange)
+            cfg.zoomRatio?.let { set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
         configuration.setSessionParameters(startupRequest)
@@ -642,6 +651,7 @@ internal class CameraSessionController(
         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
             requestTargets.forEach(::addTarget)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.requestFpsRange)
+            cfg.zoomRatio?.let { set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
         val requestList = cfg.backend.finalizeGeneratedRequests(

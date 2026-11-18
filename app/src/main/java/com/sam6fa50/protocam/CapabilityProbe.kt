@@ -96,6 +96,11 @@ internal object CapabilityProbe {
                 c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                     ?.joinToString(" ")
         )
+        println(
+            "> CAPS camera=$id zoomRatioRange=${c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)} " +
+                    "maxDigitalZoom=${c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)} " +
+                    "focalLengths=${c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.contentToString()}"
+        )
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         map.outputFormats.sorted().forEach { format ->
             val sizes = (map.getOutputSizes(format)?.toList().orEmpty() +

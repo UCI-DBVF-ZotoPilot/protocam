@@ -18,6 +18,8 @@ internal object CaptureBackendRegistry {
         QualcommHfrProbeBackend("qualcomm_hfr_probe_vd", 1, QualcommHfrProbeBackend.DurationControl.VENDOR),
         QualcommHfrProbeBackend("qualcomm_hfr_probe_vd_x4", 4, QualcommHfrProbeBackend.DurationControl.VENDOR),
         QualcommHfrProbeBackend("qualcomm_hfr_probe_fd", 1, QualcommHfrProbeBackend.DurationControl.PUBLIC),
+        // Position 23 of the main sensor's mode table is 2048x1152@480 (3a dump).
+        QualcommHfrProbeBackend("qualcomm_hfr_probe_fsm", 1, forceSensorMode = 23),
         QualcommHfrProbeBackend(
             "qualcomm_hfr_probe_fd_dyn",
             1,
@@ -32,6 +34,10 @@ internal object CaptureBackendRegistry {
         VendorKeyCatalog.characteristicKeys(c)
 
     fun vendorKeyType(key: CameraCharacteristics.Key<*>): String? = VendorKeyCatalog.typeName(key)
+
+    /** Typed vendor RAW-route parameters for the RAW probe, and any rejected entries. */
+    fun rawVendorSettings(spec: String?): Pair<List<VendorSetting>, List<String>> =
+        RawVendorParameters.parse(spec)
 
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection {

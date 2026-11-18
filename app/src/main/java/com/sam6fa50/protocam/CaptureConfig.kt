@@ -61,7 +61,9 @@ internal data class CaptureConfig(
     val cadence: CadenceDescription,
     val options: RunOptions,
     /** True when the mode came from explicit overrides; disables auto-fallback. */
-    val explicitMode: Boolean = false
+    val explicitMode: Boolean = false,
+    /** `CONTROL_ZOOM_RATIO` for every request; below 1 a logical camera may switch lenses. */
+    val zoomRatio: Float? = null
 ) {
     val usesGpu: Boolean
         get() = output.requiresGpu(sourceResolution)
@@ -83,6 +85,7 @@ internal data class CaptureConfig(
         "backend=${backend.id}, camera=$cameraId, source=${sourceResolution.tag}, " +
                 "output=${output.resolution.tag}, pipeline=$pipelineLabel, " +
                 (output.profile?.let { profile -> "profile=${profile.compact()}, " } ?: "") +
+                (zoomRatio?.let { "zoom=$it, " } ?: "") +
                 "requested=$requestedFps, effective=${"%.3f".format(cadence.effectiveFps)}, " +
                 "measured=${measuredFps?.let { "%.3f".format(it) } ?: "n/a"}, " +
                 "guarantee=${cadence.guarantee}"

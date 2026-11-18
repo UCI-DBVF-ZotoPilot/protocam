@@ -1,6 +1,7 @@
 package com.sam6fa50.protocam
 
 import android.content.Intent
+import android.graphics.ImageFormat
 
 /**
  * Explicit GPU-output overrides from launch extras. Encoder checks and the
@@ -38,6 +39,10 @@ internal data class LaunchRequest(
     /** Test-only: pin the activity to a display rotation (0/90/180/270). */
     val testOrientation: Int?,
     val run: RunOptions,
+    /** `--ef zoom_ratio 0.6`: `CONTROL_ZOOM_RATIO` for capture requests. */
+    val zoomRatio: Float?,
+    /** `--ez raw_probe true`: run the RAW probe instead of high-speed capture. */
+    val rawProbe: RawProbeRequest?,
     /** Any extra at all: an automated run that should show over the lock screen. */
     val fromAutomation: Boolean
 ) {
@@ -62,8 +67,36 @@ internal data class LaunchRequest(
         const val EXTRA_TEST_ORIENTATION = "test_orientation"
         const val EXTRA_EMULATION_PROFILE = "emulation_profile"
         const val EXTRA_PROFILE_PARAMS = "profile_params"
+        const val EXTRA_ZOOM_RATIO = "zoom_ratio"
+        const val EXTRA_RAW_PROBE = "raw_probe"
+        const val EXTRA_RAW_CAMERA = "raw_camera"
+        const val EXTRA_RAW_SECONDS = "raw_seconds"
+        const val EXTRA_RAW_FORMAT = "raw_format"
+        const val EXTRA_RAW_SESSION_TYPE = "raw_session_type"
+        const val EXTRA_RAW_EXPOSURE_NS = "raw_exposure_ns"
+        const val EXTRA_RAW_ISO = "raw_iso"
+        const val EXTRA_RAW_VENDOR = "raw_vendor"
+        const val EXTRA_RAW_DNG = "raw_dng"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
+
+        private fun rawProbe(intent: Intent): RawProbeRequest? {
+            if (!intent.getBooleanExtra(EXTRA_RAW_PROBE, false)) return null
+            return RawProbeRequest(
+                cameraId = intent.getStringExtra(EXTRA_RAW_CAMERA) ?: intent.getStringExtra(EXTRA_CAMERA_ID) ?: "2",
+                seconds = intent.getIntExtra(EXTRA_RAW_SECONDS, 6).coerceIn(1, 120),
+                format = if (intent.getStringExtra(EXTRA_RAW_FORMAT).equals("raw10", ignoreCase = true)) {
+                    ImageFormat.RAW10
+                } else {
+                    ImageFormat.RAW_SENSOR
+                },
+                sessionType = intent.getIntExtra(EXTRA_RAW_SESSION_TYPE, 0).coerceAtLeast(0),
+                exposureNs = intent.getLongExtra(EXTRA_RAW_EXPOSURE_NS, 0L).takeIf { it > 0L },
+                iso = intent.getIntExtra(EXTRA_RAW_ISO, 0).takeIf { it > 0 },
+                vendorSpec = intent.getStringExtra(EXTRA_RAW_VENDOR)?.takeIf { it.isNotBlank() },
+                saveDng = intent.getBooleanExtra(EXTRA_RAW_DNG, true)
+            )
+        }
 
         fun from(intent: Intent): LaunchRequest {
             fun positive(name: String) = intent.getIntExtra(name, 0).takeIf { it > 0 }
@@ -112,6 +145,8 @@ internal data class LaunchRequest(
                 dumpCapabilities = intent.getBooleanExtra(EXTRA_DUMP_CAPABILITIES, false),
                 testOrientation = quarterTurn(EXTRA_TEST_ORIENTATION),
                 run = RunOptions.from(intent),
+                zoomRatio = intent.getFloatExtra(EXTRA_ZOOM_RATIO, 0f).takeIf { it > 0f },
+                rawProbe = rawProbe(intent),
                 fromAutomation = intent.extras?.isEmpty == false
             )
         }

@@ -15,6 +15,10 @@ internal object CaptureBackendRegistry {
     @Suppress("UNUSED_PARAMETER")
     fun vendorKeyType(key: CameraCharacteristics.Key<*>): String? = null
 
+    /** Vendor parameters are lab-only; Play runs the public RAW probe. */
+    fun rawVendorSettings(spec: String?): Pair<List<VendorSetting>, List<String>> =
+        emptyList<VendorSetting>() to listOfNotNull(spec?.let { "vendor parameters need the lab build: $it" })
+
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection = when {
         requestedId != null && requestedId != PublicCamera2Backend.id ->

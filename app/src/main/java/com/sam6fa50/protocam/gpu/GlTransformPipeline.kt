@@ -24,13 +24,15 @@ import com.sam6fa50.protocam.CaptureResolution
 import com.sam6fa50.protocam.GeometryProbe
 import com.sam6fa50.protocam.MinMaxMean
 import com.sam6fa50.protocam.OutputSpec
-import com.sam6fa50.protocam.OutputTransforms
+import com.sam6fa50.protocam.FieldOfViewDegrees
 import com.sam6fa50.protocam.SurfaceTextureMatrix
 import com.sam6fa50.protocam.TextureOrientation
+import com.sam6fa50.protocam.emulation.GeometryMesh
 import com.sam6fa50.protocam.emulation.PhotometricSettings
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -62,6 +64,8 @@ internal class GlTransformPipeline(
     encoderSurface: Surface,
     private val fps: Int,
     effectiveFps: Double,
+    /** The source stream's field of view; enables camera-model geometry for profiles. */
+    private val sourceFov: FieldOfViewDegrees?,
     private val listener: Listener
 ) {
     interface Listener {
@@ -110,18 +114,17 @@ internal class GlTransformPipeline(
         private const val PREVIEW_MAX_FPS = 30
         private const val PREVIEW_PROBE_SETTLE_FRAMES = 40
 
+        // Mesh vertices carry their output position and the source position
+        // that lands there (GeometryMesh): affine crop/scale or a camera model.
         private const val GEOMETRY_VERTEX_SHADER = """
             attribute vec2 aPos;
-            uniform mat3 uOutFromTarget;
-            uniform mat3 uImgFromOut;
-            uniform float uFlipY;
+            attribute vec2 aImg;
             varying vec2 vOut;
             varying vec2 vImg;
             void main() {
-                vec3 o = uOutFromTarget * vec3(aPos, 1.0);
-                vOut = o.xy;
-                vImg = (uImgFromOut * vec3(o.xy, 1.0)).xy;
-                gl_Position = vec4(aPos.x * 2.0 - 1.0, (1.0 - aPos.y * 2.0) * uFlipY, 0.0, 1.0);
+                vOut = aPos;
+                vImg = aImg;
+                gl_Position = vec4(aPos.x * 2.0 - 1.0, 1.0 - aPos.y * 2.0, 0.0, 1.0);
             }
         """
 
@@ -229,11 +232,9 @@ internal class GlTransformPipeline(
     private var createdInputSurface: Surface? = null
     private lateinit var quad: FloatBuffer
 
-    // Geometry program locations.
+    // Geometry program locations and mesh buffers.
     private var gPos = 0
-    private var gOutFromTarget = 0
-    private var gImgFromOut = 0
-    private var gFlipY = 0
+    private var gImg = 0
     private var gCrop = 0
     private var gSrcSize = 0
     private var gPattern = 0
@@ -247,17 +248,14 @@ internal class GlTransformPipeline(
     private var pMono = 0
     private var pMonoWeights = 0
     private val photometric = PhotometricSettings.from(output.effect, output.profile)
+    private val mesh = GeometryMesh.forOutput(source, output, sourceFov)
+    private lateinit var meshPositions: FloatBuffer
+    private lateinit var meshImage: FloatBuffer
+    private lateinit var meshIndices: ShortBuffer
 
     private val stMatrix = FloatArray(16)
     private val lastStMatrix = FloatArray(16)
     private var textureOrientation = TextureOrientation.IDENTITY
-    private val imgFromOut: FloatArray = OutputTransforms.imageFromTarget(
-        source.width,
-        source.height,
-        outputWidth,
-        outputHeight,
-        output.transformSpec
-    ).toMat3()
     private val identityMat3 = Affine2.IDENTITY.toMat3()
 
     private var previewWidth = 0
@@ -344,7 +342,7 @@ internal class GlTransformPipeline(
                     "mirror=${output.mirror}, scale=${output.scaleMode}, " +
                     "effect=${output.effect}, profile=${output.profile?.compact() ?: "none"}, " +
                     "monoWeights=${photometric.monoWeights ?: "colour"}, " +
-                    "testPattern=${output.testPattern}"
+                    "testPattern=${output.testPattern}, geometry=${mesh.description}"
         )
     }
 
@@ -525,9 +523,7 @@ internal class GlTransformPipeline(
 
         geometryProgram = buildProgram(GEOMETRY_VERTEX_SHADER, GEOMETRY_FRAGMENT_SHADER)
         gPos = GLES20.glGetAttribLocation(geometryProgram, "aPos")
-        gOutFromTarget = GLES20.glGetUniformLocation(geometryProgram, "uOutFromTarget")
-        gImgFromOut = GLES20.glGetUniformLocation(geometryProgram, "uImgFromOut")
-        gFlipY = GLES20.glGetUniformLocation(geometryProgram, "uFlipY")
+        gImg = GLES20.glGetAttribLocation(geometryProgram, "aImg")
         gCrop = GLES20.glGetUniformLocation(geometryProgram, "uCrop")
         gSrcSize = GLES20.glGetUniformLocation(geometryProgram, "uSrcSize")
         gPattern = GLES20.glGetUniformLocation(geometryProgram, "uPattern")
@@ -546,6 +542,15 @@ internal class GlTransformPipeline(
             .asFloatBuffer()
             .apply {
                 put(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
+                position(0)
+            }
+        meshPositions = floatBuffer(mesh.positions)
+        meshImage = floatBuffer(mesh.imagePositions)
+        meshIndices = ByteBuffer.allocateDirect(mesh.indices.size * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+            .apply {
+                put(mesh.indices)
                 position(0)
             }
 
@@ -592,9 +597,6 @@ internal class GlTransformPipeline(
         GLES20.glUniform2f(gSrcSize, source.width.toFloat(), source.height.toFloat())
         GLES20.glUniform1f(gPattern, if (output.testPattern) 1f else 0f)
         GLES20.glUniform4f(gCrop, 0f, 0f, 1f, 1f)
-        GLES20.glUniformMatrix3fv(gImgFromOut, 1, false, imgFromOut, 0)
-        GLES20.glUniformMatrix3fv(gOutFromTarget, 1, false, identityMat3, 0)
-        GLES20.glUniform1f(gFlipY, 1f)
         GLES20.glUseProgram(photometricProgram)
         GLES20.glUniform1i(pImage, 1)
         val weights = photometric.monoWeights
@@ -721,12 +723,26 @@ internal class GlTransformPipeline(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, geometryFbo)
         GLES20.glViewport(0, 0, outputWidth, outputHeight)
         GLES20.glUseProgram(geometryProgram)
-        bindQuad(gPos)
+        GLES20.glEnableVertexAttribArray(gPos)
+        GLES20.glVertexAttribPointer(gPos, 2, GLES20.GL_FLOAT, false, 0, meshPositions)
+        GLES20.glEnableVertexAttribArray(gImg)
+        GLES20.glVertexAttribPointer(gImg, 2, GLES20.GL_FLOAT, false, 0, meshImage)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.indices.size, GLES20.GL_UNSIGNED_SHORT, meshIndices)
+        // The photometric program reuses attribute slots; leave only its own enabled.
+        GLES20.glDisableVertexAttribArray(gImg)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
+
+    private fun floatBuffer(values: FloatArray): FloatBuffer =
+        ByteBuffer.allocateDirect(values.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(values)
+                position(0)
+            }
 
     /**
      * Geometry texture -> the bound target through the photometric pass.

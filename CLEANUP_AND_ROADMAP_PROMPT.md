@@ -236,7 +236,7 @@ Order of work on the phone:
    launch extras override single parameters for sweeps. The GPU stage splits
    into a geometry pass and a photometric pass, keeping the sensor-timestamp
    guarantee.
-3. **3c: Geometry.** Replace the crop/scale quad with a warped mesh (about
+3. **3c: Geometry (code done, see 3c status).** Replace the crop/scale quad with a warped mesh (about
    64x40): 70° HFOV (fx ≈ 914 px), 1280x720 with a switchable top or centre
    crop, placeholder Brown–Conrady distortion. Mesh vertices keep full float
    precision (no RG16F remap textures).
@@ -412,6 +412,78 @@ T2 GPU cost, against M1's single pass:
 The encoder path costs 0.15 ms more of GPU time. Mean CPU frame time rose
 from 1.67 to 2.18 ms, still with 0 drops at 100 FPS.
 
+### 3c status (2026-11-17): code done, not yet run on the phone
+
+**Camera model** (`emulation/GeometryMesh.kt`, pure, unit-tested):
+- `CameraModel` is a pinhole with Brown–Conrady distortion (k1, k2, p1, p2).
+  The inverse distortion uses fixed-point iteration, tested to round-trip to
+  1e-9.
+- `CameraModel.target(profile)`:
+  - fx = fy from the horizontal FOV (70° → 914 px at 1280);
+  - cx from `principalX`;
+  - cy = `principalY` − `cropOffsetRows`. `principalY` is in the full
+    800-row array, so the top crop gives 392 and the centred crop 360,
+    matching the report.
+- The phone is modelled as a centred, distortion-free pinhole. Its FOV comes
+  from the optics and the full-array crop: 72.5° x 44.8° for a 1280x720
+  stream.
+
+**Geometry pass:**
+- Draws a `GeometryMesh`. Each vertex carries its output position and the
+  source position that lands there.
+- The old crop/scale/rotate/mirror is the one-cell affine case (exact,
+  because the map is linear). There is one code path, and
+  `uImgFromOut`/`uOutFromTarget` are gone.
+- With a profile, the mesh is a 64x36 camera-model grid: output pixel →
+  inverse target distortion → ray → phone pixel.
+- The camera model requires rotation 0 with no mirror and a known phone
+  FOV. Otherwise it falls back to the affine mesh, with the reason noted.
+- The pipeline-ready line logs `geometry=camera(fx=…, cx=…, cy=…, k1=…) grid=64x36 coverage=…`.
+- With a profile and no explicit size, the output defaults to the profile's
+  1280x720.
+
+**Coverage:** with k1 = −0.10 the target's corner rays reach slightly past
+the phone's 72.5° view (unit-tested: coverage between 0.8 and 1.0), so the
+extreme corners render black. That is a physical limit of this phone against
+this lens. 3e should state it in the UI. Lowering |k1| via `profile_params`
+shows the trade-off.
+
+**Device checks (2026-11-17; logs `test-logs/3c_c*.log`):**
+
+| Check | Result |
+| --- | --- |
+| C1, profile | 0 missing frames. `geometry=camera(fx=914.0, cx=640.0, cy=392.0, k1=-0.100, …, sourceFx=873.4) grid=64x36 coverage=0.915`. Geometry pass 0.239 ms of GPU time, the same as the affine quad, so the mesh costs nothing measurable. |
+| C2, profile + test pattern | The preview probe found no pattern. That is expected: the profile's mono pass removes the pattern's colours. |
+| C3, test pattern without profile | `geometry=affine grid=1x1`, `previewOk=true`: the plain path is unchanged. |
+
+C2 and C3 each lost 7 GPU-only frames to the synchronous test-only probe.
+
+### Zoom below 1x (2026-11-17)
+
+- Only logical camera 0 goes below 1x: `zoomRatioRange=[0.67, 20.0]`. It
+  switches to the ultrawide (camera 3, 94.7°). The physical cameras 1–4
+  are all `[1.0, 10.0]`.
+- **Logical camera 0 in a constrained high-speed session hangs the camera
+  service.**
+  - Zoom 0.6 (below the advertised minimum) failed with 10 capture failures.
+  - Zoom 1.0 and 0.67 then got no results. The camera never reported
+    closed, and the next opens stalled for 1–2 minutes until the service
+    recovered on its own.
+  - Camera 0 is now recorded as `FAILED_REPRODUCIBLE`.
+- **The logical camera itself is the cause, not the zoom.** Z5 (camera 0 at
+  120 FPS public, no zoom key) hung the same way. This phone's camera 0
+  advertises constrained high speed but cannot run it.
+- The Play catalog's `backendPreferredCamera=0` is therefore a trap on a
+  fresh install. Stored observations steer automatic selection to camera 2
+  today. Follow-up: rank logical multi-cameras below physical ones for high
+  speed, or skip them until qualified.
+- Sub-1x zoom in high speed is unavailable on this phone through camera 0.
+  Regular-session (≤60 FPS) zoom below 1x on camera 0 is untested.
+- For wide-angle emulation, physical camera 3 directly is the dependable
+  route: 120/240 FPS public high speed and 30 FPS RAW. Its 94.7° field of
+  view covers the OV9281's 70° plus distortion completely. 3c's camera
+  model handles any source FOV.
+
 ### Frame-rate table → selectable modes (assessed 2026-11-17)
 
 The public catalog already offers everything in the public high-speed table:
@@ -493,6 +565,36 @@ the routes listed.
     The experiment can now set correctly typed values. Start with
     `EnableIdealRAW=[1]` in a regular session that has a RAW output, then
     the same in a high-speed session.
+  - **RAW probe results** (`--ez raw_probe true`, lab, 6 s each, 2026-11-17;
+    logs `test-logs/3p_r*.log`):
+
+    | Run | Result |
+    | --- | --- |
+    | Camera 2, `RAW_SENSOR` | **4096x3072 at 29.84 FPS.** 2×2 binned from the 8192x6144 sensor (`rawBinning=true`). 10-bit, black level 64, white level 1023. Occasional single drops (66 ms gaps). 25 MB DNG saved to the app's private files. |
+    | Camera 2, `RAW10` | Same cadence. Every image delivered; the packed format is cheaper to consume. |
+    | Camera 2, manual 2 ms / ISO 800 | Exact: `exposureNs=1999999`, `iso=800`; the frame duration stays 33.3 ms. **Manual exposure works in RAW sessions**, which high-speed sessions forbid. |
+    | Camera 2, high-speed session (type 1) | Rejected inside the app process before configuring: `IllegalArgumentException: Surface format(32) is not for preview or hardware video encoding!` (`SurfaceUtils`). |
+    | Camera 2, `EnableIdealRAW=[1]` | Fatal camera device error 4. |
+    | Camera 2, `RawCbSourceType=[1]` | No visible effect, and no vendor RAW-callback results. |
+    | Camera 3 (ultrawide), `RAW_SENSOR` | 4096x3072 at 29.67 FPS. |
+
+    **Usable RAW today:** 30 FPS at 4096x3072 with manual exposure, on every
+    rear camera. That is enough to start P3 (RAW → emulation, offline) and
+    to make the P2 measurement. The probe already logs per-channel R/Gr/Gb/B
+    means and per-channel brightest-pixel positions, so an IR remote in
+    frame gives its channel mix directly.
+
+  - **Next P1 steps:**
+    1. Configure-only test of RAW in a high-speed session. Bypass the
+       in-app check via HiddenApiBypass (call the camera device's private
+       configure path directly), and log whether the camera service and HAL
+       accept RAW at a high-speed size. Stream only if they accept it.
+    2. Smaller or cropped RAW in regular sessions. The sensor modes include
+       4096x2304@60 and 2048x1152@240 readouts, but no RAW stream size other
+       than 4096x3072 is advertised. Try vendor crop and binning controls.
+    3. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
+       `IdealRaw`) contract before setting more values: `EnableIdealRAW`
+       crashed the HAL.
 - **P2: NIR sensitivity of this phone's cameras.** **Some NIR response
   confirmed (user, 2026-11-17).**
   - Test: an IR TV remote's LED was easily visible as a faint purple spot
@@ -550,6 +652,9 @@ the routes listed.
   **Next routes, in order:**
   1. `sessionParameters.ForceSensorMode` (`byte[]`) and
      `SensorModesInConfig` (`byte[]`), to pin the 480 mode explicitly.
+     **Built** as `qualcomm_hfr_probe_fsm` (`ForceSensorMode=[23]`, the
+     2048x1152@480 table position). **Not run yet:** the camera service was
+     stalled by the camera 0 tests both times it was attempted.
   2. The per-pipeline `UsecaseFPS` / `Batch` properties (`byte[]`).
   3. Read the publicly released CHI use-case selection on CodeLinaro to see
      how the HFR batch size is derived. The 5th column of
