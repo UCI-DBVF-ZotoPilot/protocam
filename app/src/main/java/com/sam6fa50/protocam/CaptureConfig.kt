@@ -1,5 +1,7 @@
 package com.sam6fa50.protocam
 
+import android.content.Intent
+
 /**
  * What is written to the encoder, independent of the physical source mode.
  *
@@ -38,10 +40,10 @@ internal data class RunOptions(
     val autoPhotoAtSeconds: Int = 0
 ) {
     companion object {
-        fun from(extras: ExperimentExtras) = RunOptions(
-            qualifySeconds = extras.int("qualify_seconds", 0).coerceAtLeast(0),
-            autoRecordSeconds = extras.int("auto_record_seconds", 0).coerceAtLeast(0),
-            autoPhotoAtSeconds = extras.int("auto_photo_at_seconds", 0).coerceAtLeast(0)
+        fun from(intent: Intent) = RunOptions(
+            qualifySeconds = intent.getIntExtra("qualify_seconds", 0).coerceAtLeast(0),
+            autoRecordSeconds = intent.getIntExtra("auto_record_seconds", 0).coerceAtLeast(0),
+            autoPhotoAtSeconds = intent.getIntExtra("auto_photo_at_seconds", 0).coerceAtLeast(0)
         )
     }
 }
@@ -55,7 +57,6 @@ internal data class CaptureConfig(
     val output: OutputSpec,
     val cadence: CadenceDescription,
     val options: RunOptions,
-    val extras: ExperimentExtras,
     /** True when the mode came from explicit overrides; disables auto-fallback. */
     val explicitMode: Boolean = false
 ) {

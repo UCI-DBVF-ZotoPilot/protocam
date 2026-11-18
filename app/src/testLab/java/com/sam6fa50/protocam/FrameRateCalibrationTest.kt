@@ -24,28 +24,12 @@ class FrameRateCalibrationTest {
 
     @Test
     fun hiddenBackendIsAutomaticOnlyOnTheCalibratedPhone() {
-        val hidden = QualcommExactRangeStrategy.GENERATED_REQUEST_HIDDEN
-        assertEquals(true, QualcommCaptureBackend.mayBeAutomaticDefault(hidden, "OP611FL1"))
+        assertEquals(true, QualcommCaptureBackend.mayBeAutomaticDefault("OP611FL1"))
         // Pixel 8 ("shiba"), another Qualcomm phone, and an unknown device
         // must all fall back to the public backend.
-        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault(hidden, "shiba"))
-        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault(hidden, "OP5913L1"))
-        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault(hidden, null))
-        // The measured-failure strategies are never automatic, even on the OnePlus.
-        assertEquals(
-            false,
-            QualcommCaptureBackend.mayBeAutomaticDefault(
-                QualcommExactRangeStrategy.SESSION_PARAMETER,
-                "OP611FL1"
-            )
-        )
-        assertEquals(
-            false,
-            QualcommCaptureBackend.mayBeAutomaticDefault(
-                QualcommExactRangeStrategy.VENDOR_CONTROLS_ONLY,
-                "OP611FL1"
-            )
-        )
+        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault("shiba"))
+        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault("OP5913L1"))
+        assertEquals(false, QualcommCaptureBackend.mayBeAutomaticDefault(null))
     }
 
     @Test

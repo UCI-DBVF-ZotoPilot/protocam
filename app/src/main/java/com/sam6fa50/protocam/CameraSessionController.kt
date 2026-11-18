@@ -500,8 +500,7 @@ internal class CameraSessionController(
             camera.id,
             characteristics,
             cfg.sourceResolution,
-            fps,
-            cfg.extras
+            fps
         )
         Log.d(
             TAG,

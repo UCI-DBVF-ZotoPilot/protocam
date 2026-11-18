@@ -103,7 +103,8 @@ brittle JNI bypass.
 - The lab registry selects `qualcomm_hidden` automatically only when
   `Build.DEVICE == "OP611FL1"` (the phone the calibration was measured on) and
   the session key is present. Any other device falls back to
-  `public_camera2`. P1/P2 are never selected automatically.
+  `public_camera2`. P1/P2 were removed from the code in the 2026-11-17
+  cleanup; their results above stand.
 - The qualified request sequence is unchanged: TEMPLATE_RECORD session
   parameters with the containing range and the three vendor controls, the
   framework-generated constrained-high-speed request list, the post-generation

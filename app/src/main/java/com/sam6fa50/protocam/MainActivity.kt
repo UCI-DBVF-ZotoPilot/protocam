@@ -112,7 +112,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var photoSaver: PhotoSaver
     private lateinit var qualificationStore: CaptureQualificationStore
     private lateinit var controller: CameraSessionController
-    private lateinit var extras: ExperimentExtras
     private lateinit var options: RunOptions
 
     private var backend: CaptureBackend? = null
@@ -184,14 +183,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = getSystemService(CameraManager::class.java)
-        extras = IntentExperimentExtras(intent)
-        options = RunOptions.from(extras)
+        options = RunOptions.from(intent)
         qualificationStore = CaptureQualificationStore.create(this)
-        if (extras.boolean(EXTRA_RESCAN_MODES, false)) {
+        if (intent.getBooleanExtra(EXTRA_RESCAN_MODES, false)) {
             qualificationStore.clear()
             CameraModeDetector.invalidateCache()
         }
-        if (extras.boolean(EXTRA_DUMP_QUALIFICATION, false)) {
+        if (intent.getBooleanExtra(EXTRA_DUMP_QUALIFICATION, false)) {
             qualificationStore.dump().forEach { line -> Log.i(TAG, "> QSTORE $line") }
         }
 
@@ -252,7 +250,7 @@ class MainActivity : AppCompatActivity() {
         setHeadline(getString(R.string.detecting_modes))
         Log.d(
             TAG,
-            "> Activity created: requestedBackend=${extras.string(EXTRA_CAPTURE_BACKEND)}, " +
+            "> Activity created: requestedBackend=${intent.getStringExtra(EXTRA_CAPTURE_BACKEND)}, " +
                     "options=$options, permission=${hasCameraPermission()}"
         )
         startDetection()
@@ -275,13 +273,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         setIntent(intent)
-        extras = IntentExperimentExtras(intent)
-        options = RunOptions.from(extras)
+        options = RunOptions.from(intent)
         autoRecordDone = false
         autoPhotoDone = false
         applyTestOrientation()
         val selectedBackend = backend
-        val requestedBackendId = extras.string(EXTRA_CAPTURE_BACKEND)
+        val requestedBackendId = intent.getStringExtra(EXTRA_CAPTURE_BACKEND)
         if (selectedBackend == null || catalog == null ||
             (requestedBackendId != null && requestedBackendId != selectedBackend.id)
         ) {
@@ -301,7 +298,7 @@ class MainActivity : AppCompatActivity() {
         // The product never forces an orientation. This extra exists only so
         // automated validation can visit all four display rotations without
         // touching any global rotation setting.
-        when (extras.int(EXTRA_TEST_ORIENTATION, -1)) {
+        when (intent.getIntExtra(EXTRA_TEST_ORIENTATION, -1)) {
             0 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             90 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             180 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
@@ -353,7 +350,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Backend selection, metadata enumeration, and codec probing off the UI thread. */
     private fun startDetection() {
-        val requestedBackendId = extras.string(EXTRA_CAPTURE_BACKEND)
+        val requestedBackendId = intent.getStringExtra(EXTRA_CAPTURE_BACKEND)
         val generation = ++detectionGeneration
         // CameraManager queries block while the camera service is stuck.
         // They run off the UI thread; this only keeps the user informed.
@@ -394,8 +391,8 @@ class MainActivity : AppCompatActivity() {
     private fun onCatalogReady(selectedBackend: CaptureBackend, detectedCatalog: ModeCatalog) {
         backend = selectedBackend
         catalog = detectedCatalog
-        val requestedFps = if (extras.has(EXTRA_HIGH_SPEED_FPS)) {
-            extras.int(EXTRA_HIGH_SPEED_FPS, 0)
+        val requestedFps = if (intent.hasExtra(EXTRA_HIGH_SPEED_FPS)) {
+            intent.getIntExtra(EXTRA_HIGH_SPEED_FPS, 0)
         } else {
             null
         }
@@ -408,13 +405,13 @@ class MainActivity : AppCompatActivity() {
                     "backendPreferredCamera=${detectedCatalog.backendPreferredCameraId}"
         )
 
-        if (extras.boolean(EXTRA_DUMP_CATALOG, false)) dumpCatalog(detectedCatalog)
+        if (intent.getBooleanExtra(EXTRA_DUMP_CATALOG, false)) dumpCatalog(detectedCatalog)
 
         val request = ModeRequest(
-            cameraId = extras.string(EXTRA_CAMERA_ID),
+            cameraId = intent.getStringExtra(EXTRA_CAMERA_ID),
             fps = requestedFps,
-            width = extras.int(EXTRA_CAPTURE_WIDTH, 0).takeIf { it > 0 },
-            height = extras.int(EXTRA_CAPTURE_HEIGHT, 0).takeIf { it > 0 }
+            width = intent.getIntExtra(EXTRA_CAPTURE_WIDTH, 0).takeIf { it > 0 },
+            height = intent.getIntExtra(EXTRA_CAPTURE_HEIGHT, 0).takeIf { it > 0 }
         )
         val initial = ModeSelection.initial(detectedCatalog, request)
         if (initial == null) {
@@ -485,16 +482,16 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun parseExplicitOutput(mode: ModeChoice): OutputSpec? {
-        val width = extras.int(EXTRA_OUTPUT_WIDTH, 0)
-        val height = extras.int(EXTRA_OUTPUT_HEIGHT, 0)
-        val testPattern = extras.boolean(EXTRA_TEST_PATTERN, false)
-        val forceGpu = extras.boolean(EXTRA_FORCE_GPU, false)
-        val mirror = extras.boolean(EXTRA_OUTPUT_MIRROR, false)
-        val effect = when (extras.string(EXTRA_OUTPUT_EFFECT)?.lowercase()) {
+        val width = intent.getIntExtra(EXTRA_OUTPUT_WIDTH, 0)
+        val height = intent.getIntExtra(EXTRA_OUTPUT_HEIGHT, 0)
+        val testPattern = intent.getBooleanExtra(EXTRA_TEST_PATTERN, false)
+        val forceGpu = intent.getBooleanExtra(EXTRA_FORCE_GPU, false)
+        val mirror = intent.getBooleanExtra(EXTRA_OUTPUT_MIRROR, false)
+        val effect = when (intent.getStringExtra(EXTRA_OUTPUT_EFFECT)?.lowercase()) {
             "mono", "monochrome" -> FrameEffect.MONOCHROME
             else -> FrameEffect.NONE
         }
-        val rotationExtra = extras.int(EXTRA_OUTPUT_ROTATION, -1)
+        val rotationExtra = intent.getIntExtra(EXTRA_OUTPUT_ROTATION, -1)
         val hasAny = width > 0 || height > 0 || testPattern || forceGpu || mirror ||
                 effect != FrameEffect.NONE || rotationExtra >= 0
         if (!hasAny) return null
@@ -529,7 +526,7 @@ class MainActivity : AppCompatActivity() {
             resolution = resolution,
             rotationDegrees = rotation,
             mirror = mirror,
-            scaleMode = if (extras.string(EXTRA_OUTPUT_SCALE)?.lowercase() == "fit") {
+            scaleMode = if (intent.getStringExtra(EXTRA_OUTPUT_SCALE)?.lowercase() == "fit") {
                 ScaleMode.FIT
             } else {
                 ScaleMode.CROP
@@ -580,7 +577,6 @@ class MainActivity : AppCompatActivity() {
             output = selectedOutput ?: OutputSpec.direct(mode.resolution),
             cadence = modes.cadence(mode.cameraId, mode.fps) ?: return,
             options = options,
-            extras = extras,
             explicitMode = mode.explicit
         )
         activeConfig = config

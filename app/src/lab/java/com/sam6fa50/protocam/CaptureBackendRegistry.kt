@@ -7,12 +7,7 @@ import android.hardware.camera2.CameraManager
  * the qualified OnePlus; every other device falls back to public Camera2.
  */
 internal object CaptureBackendRegistry {
-    private val backends: List<CaptureBackend> = listOf(
-        QualcommCaptureBackend(QualcommExactRangeStrategy.GENERATED_REQUEST_HIDDEN),
-        QualcommCaptureBackend(QualcommExactRangeStrategy.SESSION_PARAMETER),
-        QualcommCaptureBackend(QualcommExactRangeStrategy.VENDOR_CONTROLS_ONLY),
-        PublicCamera2Backend
-    )
+    private val backends: List<CaptureBackend> = listOf(QualcommCaptureBackend, PublicCamera2Backend)
 
     val knownIds: List<String> = backends.map(CaptureBackend::id)
 

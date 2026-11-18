@@ -75,7 +75,7 @@ Common, `app/src/main`:
 | --- | --- |
 | `MainActivity.kt` | Views only: four selectors, status, photo/record, launch extras, runtime re-selection via `onNewIntent`. |
 | `CameraSessionController.kt` | Camera/session state machine; open, configure, first-result and close watchdogs; failure classification; `QUAL` evidence; recording hooks. |
-| `CaptureBackend.kt` | Backend contract (`CaptureBackend`, `HighSpeedCapturePlan`, `CadenceDescription`, `ExperimentExtras`, `BackendSelection`) and `PublicCamera2Backend`. |
+| `CaptureBackend.kt` | Backend contract (`CaptureBackend`, `HighSpeedCapturePlan`, `CadenceDescription`, `BackendSelection`) and `PublicCamera2Backend`. |
 | `CameraModeDetector.kt` | Off-thread, cached enumeration; `ModeCatalog` (the one legal-mode catalog). |
 | `ModeSelection.kt` | Pure selection policy for the initial choice, overrides, selector changes, and fallback. |
 | `CaptureQualificationStore.kt` | Observation states, reasons, timestamps, backend version, OS build, duration, expiry, manual clear. |
@@ -87,7 +87,7 @@ Common, `app/src/main`:
 | `SessionResources.kt` | Release order after the device closes: GPU pipeline → recorder → preview surface → readers. |
 | `PhotoSaver.kt`, `MediaNames.kt` | Photo storage; shared media file names. |
 
-Lab, `app/src/lab`: `QualcommCaptureBackend.kt` (vendor tags, lab extras, the
+Lab, `app/src/lab`: `QualcommCaptureBackend.kt` (vendor tags, the
 only hidden-API call), `FrameRateCalibration.kt`,
 `CaptureBackendRegistry.kt`. Lab-only tests are in `app/src/testLab`.
 
@@ -118,9 +118,12 @@ Tools, `tools\`: `run-capture.ps1` (one run → `test-logs\<name>.log`),
   `Build.DEVICE == "OP611FL1"`.
 - New output selector and GPU stage; file names and logs name source and
   output separately.
-- Lab extra `vendor_frame_duration_ns` now replaces the calibrated override
-  value even when the override is enabled (it used to matter only with the
-  override off). Defaults are unchanged.
+- Cleanup pass (2026-11-17, `CODE_REVIEW.md`): the diagnostic sessions, the
+  answered experiment switches, the JNI reader prototype, the failed lab
+  strategies P1/P2, and every lab sweep extra were removed. The lab backend is
+  the single proven `qualcomm_hidden` sequence. Everything removed is in
+  `snapshots\pre-cleanup-src.zip`; P1/P2 and the lab extras are also in git
+  at commit `bb8bb8e` (the diagnostics predate the repository).
 - `openCamera`, session close, and device close run on a control thread, with
   watchdogs on the main thread and reopening driven by
   `CameraManager.AvailabilityCallback`.
@@ -305,10 +308,9 @@ state, and the AVC encoder limits.
 
 ## Installed on devices
 
-OnePlus CPH2749: both packages from the 2026-11-17 18:25 build (logical
-camera ranking, cellular hint). Gate: unit tests play 57 / lab 61, lint
-clean, `audit-dex.ps1` PASS. The physical-camera-first ranking was verified
-on the phone (fresh Play launch opened camera 2, 0 of 943 missing).
+OnePlus CPH2749: both packages are from the 2026-11-17 18:25 build (before the
+cleanup pass). The cleaned-up build (play 57 / lab 61 tests, lint clean,
+`audit-dex.ps1` PASS) is **not installed or device-verified yet**.
 
 - Both packages force-stopped. Global settings are as found
   (`stay_on_while_plugged_in=0`, auto-rotate on); airplane mode was

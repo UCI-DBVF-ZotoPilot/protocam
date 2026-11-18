@@ -9,7 +9,7 @@ Two artifacts are built from one source tree:
 | Flavor | Package | Backends | Hidden API |
 | --- | --- | --- | --- |
 | `play` | `com.sam6fa50.protocam` | `public_camera2` only | none; LSPosed and all vendor code are absent from the APK |
-| `lab` | `com.sam6fa50.protocam.lab` | `qualcomm_hidden` (default on the qualified OnePlus only), `qualcomm_session_exact`, `qualcomm_vendor_only`, `public_camera2` | `HiddenApiBypass`, lab only |
+| `lab` | `com.sam6fa50.protocam.lab` | `qualcomm_hidden` (default on the qualified OnePlus only), `public_camera2` | `HiddenApiBypass`, lab only |
 
 The lab build is the temporal-accuracy reference. The Play build accepts only
 exact fixed frame-rate ranges that Camera2 itself advertises and never selects
@@ -141,7 +141,6 @@ Launch extras (explicit values always win over detection; a second
 | `--ei qualify_seconds <n>` | Keep per-frame sensor results and emit a `QUAL kind=result` line after `n` seconds. |
 | `--ei auto_record_seconds <n>`, `--ei auto_photo_at_seconds <n>` | Automated take / photo. |
 | `--ez rescan_modes true`, `--ez dump_qualification true` | Clear / print stored observations. |
-| lab only: `--ef dynamic_fps_flag`, `--ez vendor_frame_override`, `--el vendor_frame_duration_ns`, `--ei force_sensor_mode`, `--ei exact_fps_range` | Qualcomm experiments (owned by the lab backend). |
 
 Scripted runs (logs are written to `test-logs\`):
 

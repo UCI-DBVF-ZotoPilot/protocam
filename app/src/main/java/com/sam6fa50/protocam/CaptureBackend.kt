@@ -1,6 +1,5 @@
 package com.sam6fa50.protocam
 
-import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
 import android.hardware.camera2.CameraManager
@@ -27,28 +26,6 @@ internal data class CadenceDescription(
 
     val expectedPeriodNs: Double
         get() = 1e9 / effectiveFps
-}
-
-/**
- * Read-only view of launch extras. A backend owns the names and meaning of
- * its own experiment switches; common code only forwards this view.
- */
-internal interface ExperimentExtras {
-    fun has(name: String): Boolean
-    fun int(name: String, default: Int): Int
-    fun long(name: String, default: Long): Long
-    fun float(name: String, default: Float): Float
-    fun boolean(name: String, default: Boolean): Boolean
-    fun string(name: String): String?
-}
-
-internal class IntentExperimentExtras(private val intent: Intent) : ExperimentExtras {
-    override fun has(name: String) = intent.hasExtra(name)
-    override fun int(name: String, default: Int) = intent.getIntExtra(name, default)
-    override fun long(name: String, default: Long) = intent.getLongExtra(name, default)
-    override fun float(name: String, default: Float) = intent.getFloatExtra(name, default)
-    override fun boolean(name: String, default: Boolean) = intent.getBooleanExtra(name, default)
-    override fun string(name: String): String? = intent.getStringExtra(name)
 }
 
 /** Backend-independent description of one physical high-speed capture plan. */
@@ -108,8 +85,7 @@ internal interface CaptureBackend {
         cameraId: String,
         characteristics: CameraCharacteristics,
         resolution: CaptureResolution,
-        fps: Int,
-        extras: ExperimentExtras
+        fps: Int
     ): HighSpeedCapturePlan
 
     fun applyRequestSettings(
@@ -219,8 +195,7 @@ internal object PublicCamera2Backend : CaptureBackend {
         cameraId: String,
         characteristics: CameraCharacteristics,
         resolution: CaptureResolution,
-        fps: Int,
-        extras: ExperimentExtras
+        fps: Int
     ): HighSpeedCapturePlan {
         val map = requireNotNull(
             characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
