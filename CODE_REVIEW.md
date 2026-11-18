@@ -44,13 +44,23 @@ Section B lists no-risk changes, applied in batches.
   automation switches the scripts use live in `RunOptions`.
 - Every step passed the gate: unit tests (play 57, lab 61), lint for both,
   both assembles, `toolsudit-dex.ps1`.
-- **Not yet verified on a device.** The product path is meant to be
-  unchanged, but the controller and activity lost many branches, so a short
-  on-device smoke run (airplane mode on, with the user's consent) should
-  follow: lab 100 FPS with `qualify_seconds`, Play default launch, and a
-  GPU-path run with test pattern, photo, and take.
-- Git: `a46a9a4` baseline (already includes B1, B2, A1), `bb8bb8e` A2, then
-  A3 and A4.
+- **Device smoke test (2026-11-17 20:20, OnePlus CPH2749, airplane mode on,
+  build `ac2eb04`), all passed:**
+
+  | Run | Result |
+  | --- | --- |
+  | lab `qualcomm_hidden`, camera 2, 1280x720/100, 25 s | 0 of 2,489 missing, deltas exactly 10,000,000 ns, exact-range rewrite logged, verdict `SMOKE_WORKING` |
+  | Play default launch | opened physical camera 2 at public 120, 0 of 1,191 missing |
+  | lab GPU path 1920x1080/100 → 1280x800, test pattern, photo, 5 s take | sensor 0 missing; preview probe upright and round (`previewOk=true`); photo 800x1280; MP4 1280x800 rot 90, 499 samples, key frame at PTS 0, 0 PTS gaps, playback disc round; no errors |
+
+  The GPU run's only loss was 13 frames that the GPU stage never consumed, all
+  in one 140 ms stall in the same millisecond as the test-pattern preview
+  probe. That probe is a deliberate synchronous readback that runs only with
+  `test_pattern`. Every later window was 100.000 FPS, and the photo and take
+  cost nothing. Not a cleanup regression; a candidate for phase 3 (C3):
+  make the probe asynchronous or exclude its window from `gpuOnlyDrops`.
+- Git: `a46a9a4` baseline (already includes B1, B2, A1), `bb8bb8e` A2,
+  `8155912` A3, `ac2eb04` A4.
 
 ## A. Decisions (lab capability removals)
 
