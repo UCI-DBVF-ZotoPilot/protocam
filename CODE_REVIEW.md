@@ -22,8 +22,8 @@ small, tested, and doing real work. Most of the excess is **diagnostic
 scaffolding left over from the frame-loss investigation**, now closed, and a
 handful of speculative interface members.
 
-Biggest wins, all needing a decision because they remove documented lab
-capabilities (section A):
+Biggest wins, each decided by the user because it removed a documented lab
+capability (section A; all four approved and done):
 
 | Decision | Approx. lines removed | Also simplifies |
 | --- | ---: | --- |
@@ -33,14 +33,33 @@ capabilities (section A):
 
 Section B lists no-risk changes, applied in batches.
 
-## A. Decisions needed (remove documented lab capabilities)
+## Outcome
+
+- App source (Kotlin, C++, XML under `app/src`): **9,028 → 7,421 lines**,
+  53 → 43 files. No native code, no NDK, and no `.so` in either APK.
+- `CaptureConfig.requestedFps`, `.cadence`, and `.identity` are non-null.
+  The lab backend is a single `object` with one strategy and no launch extras,
+  so the `ExperimentExtras` plumbing (in `CaptureConfig` and the backend
+  contract) is gone; `MainActivity` reads its `Intent` directly, and the three
+  automation switches the scripts use live in `RunOptions`.
+- Every step passed the gate: unit tests (play 57, lab 61), lint for both,
+  both assembles, `toolsudit-dex.ps1`.
+- **Not yet verified on a device.** The product path is meant to be
+  unchanged, but the controller and activity lost many branches, so a short
+  on-device smoke run (airplane mode on, with the user's consent) should
+  follow: lab 100 FPS with `qualify_seconds`, Play default launch, and a
+  GPU-path run with test pattern, photo, and take.
+- Git: `a46a9a4` baseline (already includes B1, B2, A1), `bb8bb8e` A2, then
+  A3 and A4.
+
+## A. Decisions (lab capability removals)
 
 | ID | What | Loses | Keeps | Risk | Status |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Remove `DiagnosticSession`/`DiagnosticHost`, `RegularTimingDiagnostic` (`high_speed_fps 0`), lab `QualcommRegularSessionDiagnostic` (`regular_vendor_path`), both `FlavorDiagnostics`, `CameraDiagnostics` (text capability report), `CaptureConfig.diagnostic`, and MainActivity's `regularDiagnosticCameraId` path. | Re-running two negative results (regular session 60 FPS; vendor regular path 29.7 FPS) and the full stream/vendor-key text dump. | `dump_catalog` (legal modes, guarantees, encoder limits). | real (lab only) | done |
 | A2 | Remove experiment switches whose questions are answered: `private_reader`, `native_reader`, `keep_result_callback` (subsumed by `qualify_seconds`), `ae_lock`, `antibanding_off`, `manual_ae`, `minimal_realtime_controls`, `ae_compensation`, `request_batch_size`, `cpu_keepalive_threads`. With `native_reader` goes the JNI `AImageReader` prototype (`experimental/nativecapture`, `cpp/`, `Android.mk`, NDK config); the Play APK currently ships its `.so`. | Re-running the exclusion matrix in `EXPERIMENTS.md` without restoring code from the snapshot. | `qualify_seconds`, `auto_record_seconds`, `auto_photo_at_seconds` (used by `tools\`). | real (lab only) | done |
-| A3 | Remove lab strategies `qualcomm_session_exact` (P1) and `qualcomm_vendor_only` (P2), and the lab sweep extras `dynamic_fps_flag`, `vendor_frame_override`, `vendor_frame_duration_ns`, `force_sensor_mode`, `exact_fps_range`. | Regression re-runs of the two failed strategies and calibration sweeps. | The proven `qualcomm_hidden` sequence, unchanged, including the single hidden-API call. | real (lab only) | decision |
-| A4 | `android:allowBackup="false"` and delete the template `backup_rules.xml` / `data_extraction_rules.xml`. The only app data is the per-device-keyed observation store, which is pointless to restore elsewhere. | Cloud backup of that store. | — | low | decision (optional) |
+| A3 | Remove lab strategies `qualcomm_session_exact` (P1) and `qualcomm_vendor_only` (P2), and the lab sweep extras `dynamic_fps_flag`, `vendor_frame_override`, `vendor_frame_duration_ns`, `force_sensor_mode`, `exact_fps_range`. | Regression re-runs of the two failed strategies and calibration sweeps. | The proven `qualcomm_hidden` sequence, unchanged, including the single hidden-API call. | real (lab only) | done |
+| A4 | `android:allowBackup="false"` and delete the template `backup_rules.xml` / `data_extraction_rules.xml`. The only app data is the per-device-keyed observation store, which is pointless to restore elsewhere. | Cloud backup of that store. | — | low | done |
 
 Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
 `EXPERIMENTS.md` keeps the results.
