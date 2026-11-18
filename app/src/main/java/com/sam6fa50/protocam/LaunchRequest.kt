@@ -79,10 +79,8 @@ internal data class LaunchRequest(
         const val EXTRA_RAW_DNG = "raw_dng"
         const val EXTRA_RAW_CONFIGURE_ONLY = "raw_configure_only"
         const val EXTRA_RAW_PRIVATE_SIZE = "raw_private_size"
-        const val EXTRA_RAW_OMIT = "raw_omit"
         const val EXTRA_RAW_FORCE_HIGH_SPEED = "raw_force_hs"
         const val EXTRA_RAW_PRIVATE_ENCODER = "raw_private_encoder"
-        const val EXTRA_RAW_PRIVATE_USAGE = "raw_private_usage"
         const val EXTRA_RAW_FPS = "raw_fps"
         const val EXTRA_RAW_RECORD_FRAMES = "raw_record_frames"
         const val EXTRA_RAW_RECORD_BUFFERS = "raw_record_buffers"
@@ -115,10 +113,8 @@ internal data class LaunchRequest(
                 saveDng = intent.getBooleanExtra(EXTRA_RAW_DNG, true),
                 configureOnly = intent.getBooleanExtra(EXTRA_RAW_CONFIGURE_ONLY, false),
                 privateSize = parseSize(intent.getStringExtra(EXTRA_RAW_PRIVATE_SIZE)),
-                omitRaw = intent.getBooleanExtra(EXTRA_RAW_OMIT, false),
                 forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false),
                 privateEncoder = intent.getBooleanExtra(EXTRA_RAW_PRIVATE_ENCODER, false),
-                privateUsage = intent.getStringExtra(EXTRA_RAW_PRIVATE_USAGE)?.lowercase() ?: "video",
                 fps = intent.getIntExtra(EXTRA_RAW_FPS, 0).takeIf { it > 0 },
                 recordFrames = intent.getIntExtra(EXTRA_RAW_RECORD_FRAMES, 0).coerceIn(0, MAX_RAW_RECORD_FRAMES),
                 recordBuffers = intent.getIntExtra(EXTRA_RAW_RECORD_BUFFERS, 16).coerceIn(2, 96),

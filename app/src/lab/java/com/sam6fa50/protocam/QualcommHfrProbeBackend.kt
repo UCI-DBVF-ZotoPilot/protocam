@@ -36,7 +36,7 @@ internal object HfrConfigTable {
 }
 
 /**
- * Lab probe for objective P5 (`qualcomm_hfr_probe`, `qualcomm_hfr_probe_x2`):
+ * Lab probe for objective P5 (`qualcomm_hfr_probe`, `qualcomm_hfr_probe_fsm`):
  * rates such as 480 FPS that only the vendor HFR table lists. Explicit
  * selection only; nothing here is qualified.
  *
@@ -44,36 +44,22 @@ internal object HfrConfigTable {
  * not validate session parameters for high-speed sessions; the HAL picks
  * its sensor mode and HFR use case from them). The request burst is
  * generated from the size's highest advertised fixed range, then every
- * request is rewritten to `[fps,fps]` ([ExactRangeMutation]). Variants:
- * `_x2`/`_x4` repeat the generated burst (in case the HAL batches by the
- * session rate); the others set a 1/fps frame duration ([DurationControl]),
- * since without one each request reports the record template's 33 ms frame
- * duration (first 480 FPS probe, 2026-11-17).
+ * request is rewritten to `[fps,fps]` ([ExactRangeMutation]). At 480 this
+ * gives groups of 4 frames exactly 1/480 s apart, 30 groups' worth of
+ * frames per second ("burst at 480", roadmap P5).
+ *
+ * Variants that repeated the burst or set a 1/fps frame duration (vendor or
+ * public key) all measured negative and were removed (CODE_REVIEW P2-A1);
+ * their results stay in the roadmap's P5 table.
  */
 internal class QualcommHfrProbeBackend(
     override val id: String,
-    private val burstCopies: Int,
-    private val durationControl: DurationControl = DurationControl.NONE,
     /** `ForceSensorMode` session parameter (sensor-mode table position), or null. */
     private val forceSensorMode: Int? = null
 ) : CaptureBackend {
-    enum class DurationControl {
-        NONE,
-        /** Qualcomm `disableFPSLimits` + `overrideSensorFrameDuration`. */
-        VENDOR,
-        /** Public `SENSOR_FRAME_DURATION`. */
-        PUBLIC,
-        /** Public duration plus the dynamic-FPS session key with stepping off. */
-        PUBLIC_DYNAMIC_OFF
-    }
-
-    private data class ProbeState(val exactRange: Range<Int>, val copies: Int, val frameDurationNs: Long)
+    private data class ProbeState(val exactRange: Range<Int>)
 
     private companion object {
-        const val DISABLE_FPS_LIMITS_KEY_NAME = "org.quic.camera.manualExposure.disableFPSLimits"
-        const val OVERRIDE_SENSOR_FRAME_DURATION_KEY_NAME =
-            "org.quic.camera.manualExposure.overrideSensorFrameDuration"
-        const val DYNAMIC_FPS_KEY_NAME = "org.codeaurora.qcamera3.sessionParameters.dynamicFPSConfig"
         const val FORCE_SENSOR_MODE_KEY_NAME = "org.codeaurora.qcamera3.sessionParameters.ForceSensorMode"
     }
 
@@ -141,16 +127,12 @@ internal class QualcommHfrProbeBackend(
             .maxByOrNull { it.upper }
             ?: error("Camera $cameraId advertises no fixed high-speed range for ${resolution.label}")
         val exact = Range(fps, fps)
-        val copies = maxOf(1, burstCopies)
-        val durationNs = Math.round(1e9 / fps)
         return HighSpeedCapturePlan(
             requestFpsRange = advertised,
             sessionFpsRange = exact,
             effectiveFps = fps.toDouble(),
-            detail = "probe=vendor-hfr, generatedFrom=$advertised, burstCopies=$copies, " +
-                    "durationControl=$durationControl, frameDurationNs=$durationNs, " +
-                    "forceSensorMode=${forceSensorMode ?: "off"}",
-            backendState = ProbeState(exact, copies, durationNs)
+            detail = "probe=vendor-hfr, generatedFrom=$advertised, forceSensorMode=${forceSensorMode ?: "off"}",
+            backendState = ProbeState(exact)
         )
     }
 
@@ -159,28 +141,8 @@ internal class QualcommHfrProbeBackend(
         characteristics: CameraCharacteristics,
         plan: HighSpeedCapturePlan
     ) {
-        val durationNs = (plan.backendState as? ProbeState)?.frameDurationNs ?: return
-        forceSensorMode?.let { mode ->
-            builder.set(CaptureRequest.Key(FORCE_SENSOR_MODE_KEY_NAME, ByteArray::class.java), byteArrayOf(mode.toByte()))
-        }
-        when (durationControl) {
-            DurationControl.NONE -> Unit
-            DurationControl.VENDOR -> {
-                builder.set(
-                    CaptureRequest.Key(DISABLE_FPS_LIMITS_KEY_NAME, ByteArray::class.java),
-                    byteArrayOf(1)
-                )
-                builder.set(
-                    CaptureRequest.Key(OVERRIDE_SENSOR_FRAME_DURATION_KEY_NAME, LongArray::class.java),
-                    longArrayOf(durationNs)
-                )
-            }
-            DurationControl.PUBLIC -> builder.set(CaptureRequest.SENSOR_FRAME_DURATION, durationNs)
-            DurationControl.PUBLIC_DYNAMIC_OFF -> {
-                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, durationNs)
-                builder.set(CaptureRequest.Key(DYNAMIC_FPS_KEY_NAME, FloatArray::class.java), floatArrayOf(0f))
-            }
-        }
+        val mode = forceSensorMode ?: return
+        builder.set(CaptureRequest.Key(FORCE_SENSOR_MODE_KEY_NAME, ByteArray::class.java), byteArrayOf(mode.toByte()))
     }
 
     override fun finalizeGeneratedRequests(
@@ -190,7 +152,7 @@ internal class QualcommHfrProbeBackend(
     ): List<CaptureRequest> {
         val state = plan.backendState as? ProbeState ?: return requests
         ExactRangeMutation.rewrite(requests, state.exactRange)
-        return List(state.copies) { requests }.flatten()
+        return requests
     }
 
     /** Sensor mode and target-FPS results show which mode the HAL actually chose. */

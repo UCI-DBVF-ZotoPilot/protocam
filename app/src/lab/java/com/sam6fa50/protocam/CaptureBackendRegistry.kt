@@ -12,19 +12,9 @@ internal object CaptureBackendRegistry {
     private val backends: List<CaptureBackend> = listOf(
         QualcommCaptureBackend,
         PublicCamera2Backend,
-        QualcommHfrProbeBackend("qualcomm_hfr_probe", burstCopies = 1),
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_x2", burstCopies = 2),
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_x4", burstCopies = 4),
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_vd", 1, QualcommHfrProbeBackend.DurationControl.VENDOR),
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_vd_x4", 4, QualcommHfrProbeBackend.DurationControl.VENDOR),
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_fd", 1, QualcommHfrProbeBackend.DurationControl.PUBLIC),
+        QualcommHfrProbeBackend("qualcomm_hfr_probe"),
         // Position 23 of the main sensor's mode table is 2048x1152@480 (3a dump).
-        QualcommHfrProbeBackend("qualcomm_hfr_probe_fsm", 1, forceSensorMode = 23),
-        QualcommHfrProbeBackend(
-            "qualcomm_hfr_probe_fd_dyn",
-            1,
-            QualcommHfrProbeBackend.DurationControl.PUBLIC_DYNAMIC_OFF
-        )
+        QualcommHfrProbeBackend("qualcomm_hfr_probe_fsm", forceSensorMode = 23)
     )
 
     val knownIds: List<String> = backends.map(CaptureBackend::id)

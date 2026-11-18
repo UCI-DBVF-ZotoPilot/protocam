@@ -181,8 +181,8 @@ Smaller items:
 
 | ID | Location | Change | Risk | Status |
 | --- | --- | --- | --- | --- |
-| P2-A1 | `lab/QualcommHfrProbeBackend.kt`, `lab/CaptureBackendRegistry.kt:13-27` | Remove the six variants that measured negative: `_x2`, `_x4`, `_vd`, `_vd_x4`, `_fd`, `_fd_dyn` (roadmap P5 table). Keep the base probe (it yields "burst at 480") and `_fsm` (never run). `DurationControl` goes, about 70 lines in total. | real (removes documented lab variants) | decision |
-| P2-A2 | `RawProbe.kt` `RawProbeRequest.omitRaw`, `.privateUsage` | Remove the one-off configure-test controls: `omitRaw`, and the `video`/`none` values of `privateUsage`. Only `preview` is used by the working path. Keep `configureOnly` (it ran X0–X2) and `vendorSpec` (P1 step 4 still needs it). | real (removes documented probe options) | decision |
+| P2-A1 | `lab/QualcommHfrProbeBackend.kt`, `lab/CaptureBackendRegistry.kt:13-27` | Remove the six variants that measured negative: `_x2`, `_x4`, `_vd`, `_vd_x4`, `_fd`, `_fd_dyn` (roadmap P5 table). Keep the base probe (it yields "burst at 480") and `_fsm` (never run). `DurationControl` goes, about 70 lines in total. | real (removes documented lab variants) | done (user approved 2026-11-18). The remaining two behave exactly as before: the base probe had one copy and no duration key. Roadmap P5 table notes the removal. |
+| P2-A2 | `RawProbe.kt` `RawProbeRequest.omitRaw`, `.privateUsage` | Remove the one-off configure-test controls: `omitRaw`, and the `video`/`none` values of `privateUsage`. Only `preview` is used by the working path. Keep `configureOnly` (it ran X0–X2) and `vendorSpec` (P1 step 4 still needs it). | real (removes documented probe options) | done (user approved 2026-11-18). Every documented command already passed `preview`, so they behave the same; only a run without the extra changes, from `video` to `preview` usage. Roadmap BASE updated. The next probe run (P2-C1/C2) re-checks the path on the phone. |
 
 ## P2-S. Structural refactors (one at a time, device-verified)
 
@@ -243,7 +243,8 @@ Smaller items:
 1. **Batch 1, no risk: done (2026-11-18).** P2-B1, B2, C5, C6 and T4 are
    applied; B3 and B4 were rejected on a closer look. Gate: play 114 / lab
    121 tests, lint 0, DEX audit PASS, both Python self-tests pass.
-2. **Decisions** P2-A1 and P2-A2 (the user's yes), then the gate.
+2. **Decisions P2-A1 and P2-A2: done (2026-11-18)**, about 100 lines removed.
+   Gate: play 114 / lab 121, lint 0, DEX audit PASS.
 3. **Correctness** P2-C1 and P2-C2 (unit test plus one probe run each), then
    P2-C3 and P2-C4 (device checks with consent).
 4. **Structural**, one at a time with device verification: P2-S2 (the UI

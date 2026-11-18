@@ -48,10 +48,12 @@ internal data class RawProbeRequest(
     val saveDng: Boolean,
     /** Only ask the service/HAL to configure the streams (lab); nothing streams. */
     val configureOnly: Boolean = false,
-    /** Adds a PRIVATE (SurfaceTexture) output of this size, as high-speed sessions need. */
+    /**
+     * Adds a PRIVATE output of this size, as high-speed sessions need: an
+     * ImageReader with preview usage (GPU texture + composer, like a
+     * SurfaceTexture), released at once.
+     */
     val privateSize: CaptureResolution? = null,
-    /** Leaves the RAW output out (a control for configure-only tests). */
-    val omitRaw: Boolean = false,
     /**
      * Lab: stream RAW in a constrained high-speed session. A normal session
      * is opened with the PRIVATE output, the device is reconfigured with RAW
@@ -61,11 +63,6 @@ internal data class RawProbeRequest(
     val forceHighSpeed: Boolean = false,
     /** Adds a real AVC encoder input surface (output discarded), like the capture controller's. */
     val privateEncoder: Boolean = false,
-    /**
-     * Usage of the PRIVATE ImageReader output: `video` (encoder-like),
-     * `preview` (GPU texture + composer, like a SurfaceTexture), or `none`.
-     */
-    val privateUsage: String = "video",
     /** Fixed high-speed rate; null = the private size's fastest advertised fixed range. */
     val fps: Int? = null,
     /**
@@ -249,8 +246,8 @@ internal class RawProbe(
                         "sessionType=0x${Integer.toHexString(request.sessionType)} " +
                         "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${CameraValues.describe(it.second)}" }}] " +
                         "manual=${request.exposureNs != null} configureOnly=${request.configureOnly} " +
-                        "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw} " +
-                        "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage} " +
+                        "privateSize=${request.privateSize?.tag ?: "none"} " +
+                        "privateEncoder=${request.privateEncoder} " +
                         "advertised=${size in advertised} record=${request.recordFrames}" +
                         (if (request.recordFrames > 0) "/${if (request.recordRing) "ring" else "stream"}" else "")
             )
@@ -300,25 +297,18 @@ internal class RawProbe(
                 setOnImageAvailableListener({ onImage(it) }, handler)
             }
             request.privateSize?.let { private ->
-                val usage = when (request.privateUsage) {
-                    "preview" -> HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_COMPOSER_OVERLAY
-                    "none" -> null
-                    else -> HardwareBuffer.USAGE_VIDEO_ENCODE or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-                }
                 // Released at once: an unconsumed output would starve the camera of
                 // buffers. High-speed configurations need a preview or video consumer.
-                if (usage != null) {
-                    privateReader = ImageReader.newInstance(
-                        private.width,
-                        private.height,
-                        ImageFormat.PRIVATE,
-                        4,
-                        usage
-                    ).apply {
-                        setOnImageAvailableListener({ source ->
-                            source.acquireLatestImage()?.use { privateImages++ }
-                        }, handler)
-                    }
+                privateReader = ImageReader.newInstance(
+                    private.width,
+                    private.height,
+                    ImageFormat.PRIVATE,
+                    4,
+                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_COMPOSER_OVERLAY
+                ).apply {
+                    setOnImageAvailableListener({ source ->
+                        source.acquireLatestImage()?.use { privateImages++ }
+                    }, handler)
                 }
                 if (request.privateEncoder) {
                     privateCodec = createEncoder(private).also { codec ->
@@ -387,7 +377,7 @@ internal class RawProbe(
     }
 
     private fun outputSurfaces(): List<Surface> = buildList {
-        if (!request.omitRaw) add(requireNotNull(reader).surface)
+        add(requireNotNull(reader).surface)
         addAll(privateSurfaces)
     }
 
@@ -401,7 +391,7 @@ internal class RawProbe(
                 TAG,
                 "> RAW kind=configure camera=${request.cameraId} " +
                         "sessionType=0x${Integer.toHexString(request.sessionType)} " +
-                        "raw=${!request.omitRaw} privateSize=${request.privateSize?.tag ?: "none"} " +
+                        "privateSize=${request.privateSize?.tag ?: "none"} " +
                         "aeRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} outcome{$outcome}"
             )
             finish(null, "RAW configure: $outcome")
@@ -464,13 +454,13 @@ internal class RawProbe(
                     val burst = plan?.let { active ->
                         backend?.finalizeGeneratedRequests(highSpeed, generated, active)
                     } ?: generated
-                    if (!request.omitRaw) hooks.addTarget(burst, requireNotNull(reader).surface)
+                    hooks.addTarget(burst, requireNotNull(reader).surface)
                     Log.i(
                         TAG,
                         "> RAW kind=burst size=${burst.size} " +
                                 "sessionRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
                                 "requestRange=${burst.firstOrNull()?.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
-                                "backend=${backend?.id ?: "none"} rawInRequests=${!request.omitRaw}"
+                                "backend=${backend?.id ?: "none"}"
                     )
                     startNs = System.nanoTime()
                     try {

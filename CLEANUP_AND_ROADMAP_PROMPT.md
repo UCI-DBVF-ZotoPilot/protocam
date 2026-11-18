@@ -831,8 +831,10 @@ the routes listed.
 
     ```
     BASE = --ez raw_probe true --es capture_backend qualcomm_hidden --ez raw_force_hs true
-           --ei raw_session_type 1 --es raw_private_size 1280x720 --es raw_private_usage preview
+           --ei raw_session_type 1 --es raw_private_size 1280x720
            --ez raw_private_encoder true --ei raw_fps 100 --es raw_camera 2
+    (The logged runs also passed `--es raw_private_usage preview`. Preview usage
+    is now the only one, and the extra is gone: CODE_REVIEW P2-A2.)
     stream + stats:  BASE --es raw_format raw10 --ei raw_seconds 10
     record:          BASE --es raw_format raw10 --ei raw_seconds 4 --ei raw_record_frames 100
     16-bit + DNG:    BASE --ei raw_seconds 6
@@ -1062,7 +1064,9 @@ the routes listed.
   `[480,480]`, and its sensor-mode table has `2048x1152@480`. Only the public
   list stops at 240.
 
-  **Probe results** (lab backends `qualcomm_hfr_probe*`, camera 2, 1280x720,
+  **Probe results.** Only `qualcomm_hfr_probe` and `_fsm` remain in the
+  build; the other variants below were removed after these results
+  (CODE_REVIEW P2-A1). Lab backends `qualcomm_hfr_probe*`, camera 2, 1280x720,
   10 s each, 2026-11-17; logs `test-logs/3b_h*.log`):
 
   | Variant | Result |
