@@ -845,6 +845,14 @@ internal class CameraSessionController(
                 } else {
                     "gpu-path-clean-not-stored"
                 }
+                RateCollapse.detected(measuredFps, cfg.cadence.effectiveFps, sessionMeasurement.elapsedMs) -> {
+                    qualificationStore.markFailed(
+                        identity,
+                        "rate collapse: delivered ${"%.2f".format(measuredFps)} of " +
+                                "${"%.3f".format(cfg.cadence.effectiveFps)} FPS"
+                    )
+                    "rate-collapse"
+                }
                 missing > 0L || failures > 0L -> {
                     qualificationStore.markTemporalObservation(
                         identity,

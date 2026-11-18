@@ -618,10 +618,11 @@ What broadening adds:
 - **The logical camera itself is the cause, not the zoom.** Z5 (camera 0 at
   120 FPS public, no zoom key) hung the same way. This phone's camera 0
   advertises constrained high speed but cannot run it.
-- The Play catalog's `backendPreferredCamera=0` is therefore a trap on a
-  fresh install. Stored observations steer automatic selection to camera 2
-  today. Follow-up: rank logical multi-cameras below physical ones for high
-  speed, or skip them until qualified.
+- The Play catalog's `backendPreferredCamera=0` is **not** a trap, despite
+  what this note said earlier. Default selection has always ranked untested
+  logical multi-cameras below physical ones (`ModeCatalog.preferredMode`,
+  tested). Seen 2026-11-18: Play reports `backendPreferredCamera=0` and
+  picks camera 2 at 120 (CODE_REVIEW P2-C3).
 - Sub-1x zoom in high speed is unavailable on this phone through camera 0.
   Regular-session (≤60 FPS) zoom below 1x on camera 0 is untested.
 - For wide-angle emulation, physical camera 3 directly is the dependable
@@ -639,7 +640,9 @@ The public catalog already offers everything in the public high-speed table:
   640x480.
 
 **Correction (2026-11-18):** the advertised **240 FPS modes do not work on
-this phone**. Through the app's normal public path they deliver 30 FPS
+this phone**. **Now detected automatically:** a direct-path run that delivers
+under 75% of its rate is stored failed (`rate-collapse`, CODE_REVIEW P2-C4).
+Play 1280x720@240 measured 30.36 FPS and is now marked failed in the catalog. Through the app's normal public path they deliver 30 FPS
 (direct) or 7.5 FPS (GPU), so they should not be offered as working modes.
 They should be marked unqualified once a run fails, or hidden on this device
 until P5 finds the gate. See P1, "240 FPS is broken".

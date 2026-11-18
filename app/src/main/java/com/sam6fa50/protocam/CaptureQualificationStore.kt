@@ -325,3 +325,21 @@ internal class CaptureQualificationStore(
         "$deviceFingerprint;$backendId;v$backendVersion;$cameraId;" +
                 "${resolution.width}x${resolution.height};$fps"
 }
+
+/**
+ * A mode that delivers far below its planned rate does not run at that rate:
+ * that is a failure, not "working with loss". On this phone the advertised
+ * 240 FPS modes deliver 30 (CODE_REVIEW P2-C4); the worst loss seen from
+ * real interference was 17 of 5,971 slots.
+ */
+internal object RateCollapse {
+    /** Below this share of the planned rate, the mode is stored as failed. */
+    const val MIN_DELIVERED_SHARE = 0.75
+
+    /** Shorter runs can be dominated by start-up; they never count. */
+    const val MIN_ELAPSED_MS = 2_000L
+
+    fun detected(measuredFps: Double, plannedFps: Double, elapsedMs: Long): Boolean =
+        elapsedMs >= MIN_ELAPSED_MS && plannedFps > 0.0 && measuredFps > 0.0 &&
+                measuredFps < plannedFps * MIN_DELIVERED_SHARE
+}

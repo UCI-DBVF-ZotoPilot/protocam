@@ -1,8 +1,10 @@
 package com.sam6fa50.protocam
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptureQualificationStoreTest {
@@ -200,5 +202,18 @@ class CaptureQualificationStoreTest {
         assertEquals(1234L, decoded.lastLossMs)
         assertEquals(2, decoded.cleanLongRunsSinceLoss)
         assertNull(QualificationRecord.decode("garbage"))
+    }
+
+    @Test
+    fun rateCollapseNeedsAFarShortfallOverARealRun() {
+        // 240 delivering 30 (this phone) and 120 delivering 60 collapse.
+        assertTrue(RateCollapse.detected(30.0, 240.0, 10_000L))
+        assertTrue(RateCollapse.detected(60.0, 120.0, 10_000L))
+        // Real-world loss (17 of 5,971 slots at 100) and exact rates do not.
+        assertFalse(RateCollapse.detected(100.0 * (1 - 17.0 / 5971), 100.0, 60_000L))
+        assertFalse(RateCollapse.detected(90.014, 90.014, 10_000L))
+        // Too short to judge, or nothing measured.
+        assertFalse(RateCollapse.detected(30.0, 240.0, 1_500L))
+        assertFalse(RateCollapse.detected(0.0, 240.0, 10_000L))
     }
 }
