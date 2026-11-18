@@ -22,6 +22,8 @@ class LaunchRequestTest {
         assertNull(request.testOrientation)
         assertEquals(RunOptions(), request.run)
         assertFalse(request.fromAutomation)
+        assertFalse(request.dumpCapabilities)
+        assertTrue(LaunchRequest.from(Intent().putExtra("dump_capabilities", true)).dumpCapabilities)
     }
 
     @Test

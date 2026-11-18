@@ -23,6 +23,7 @@ import com.sam6fa50.protocam.CadenceMeter
 import com.sam6fa50.protocam.CaptureResolution
 import com.sam6fa50.protocam.FrameEffect
 import com.sam6fa50.protocam.GeometryProbe
+import com.sam6fa50.protocam.MinMaxMean
 import com.sam6fa50.protocam.OutputSpec
 import com.sam6fa50.protocam.OutputTransforms
 import com.sam6fa50.protocam.SurfaceTextureMatrix
@@ -73,7 +74,13 @@ internal class GlTransformPipeline(
         val maxGpuFinishMs: Double,
         val meanLatencyMs: Double,
         val maxLatencyMs: Double,
-        val previewFrames: Long
+        val previewFrames: Long,
+        /** GPU time per pass from GL timer queries, or null without the extension. */
+        val gpuEncoderNs: MinMaxMean?,
+        val gpuPreviewNs: MinMaxMean?,
+        /** CPU wall time in `updateTexImage` and in the encoder swap. */
+        val updateTexImageNs: MinMaxMean,
+        val encoderSwapNs: MinMaxMean
     ) {
         fun compact(): String =
             "gpuFrames=$framesRendered, gpuInputMissing=${input.missingSlots}, " +
@@ -83,7 +90,11 @@ internal class GlTransformPipeline(
                     "gpuFinishMs(mean/max)=${"%.2f".format(meanGpuFinishMs)}/" +
                     "${"%.2f".format(maxGpuFinishMs)}, " +
                     "sensorToGpuMs(mean/max)=${"%.2f".format(meanLatencyMs)}/" +
-                    "${"%.2f".format(maxLatencyMs)}, previewFrames=$previewFrames"
+                    "${"%.2f".format(maxLatencyMs)}, previewFrames=$previewFrames, " +
+                    "gpuEncoderNs=${gpuEncoderNs?.compact() ?: "no-timer-query"}, " +
+                    "gpuPreviewNs=${gpuPreviewNs?.compact() ?: "no-timer-query"}, " +
+                    "updateTexImageNs=${updateTexImageNs.compact()}, " +
+                    "encoderSwapNs=${encoderSwapNs.compact()}"
     }
 
     companion object {
@@ -220,6 +231,10 @@ internal class GlTransformPipeline(
         }
     )
     private val statsLock = Any()
+    private var encoderTimer: GpuTimer? = null
+    private var previewTimer: GpuTimer? = null
+    private val updateTexImageNs = MinMaxMean()
+    private val encoderSwapNs = MinMaxMean()
     private var framesRendered = 0L
     private var previewFrames = 0L
     private var frameNsSum = 0L
@@ -382,7 +397,11 @@ internal class GlTransformPipeline(
             maxGpuFinishMs = finishNsMax / 1e6,
             meanLatencyMs = if (latencySamples > 0) latencyNsSum / 1e6 / latencySamples else 0.0,
             maxLatencyMs = latencyNsMax / 1e6,
-            previewFrames = previewFrames
+            previewFrames = previewFrames,
+            gpuEncoderNs = encoderTimer?.elapsedNs,
+            gpuPreviewNs = previewTimer?.elapsedNs,
+            updateTexImageNs = updateTexImageNs,
+            encoderSwapNs = encoderSwapNs
         )
     }
 
@@ -514,6 +533,12 @@ internal class GlTransformPipeline(
         GLES20.glUniform4f(uCrop, 0f, 0f, 1f, 1f)
         GLES20.glEnableVertexAttribArray(aPos)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+
+        if (GLES20.glGetString(GLES20.GL_EXTENSIONS)?.contains(GpuTimer.EXTENSION) == true) {
+            encoderTimer = GpuTimer()
+            previewTimer = GpuTimer()
+        }
+        Log.d(TAG, "> GPU timer queries: ${if (encoderTimer != null) "on" else "unavailable"}")
     }
 
     private fun onFrameAvailable() {
@@ -522,6 +547,7 @@ internal class GlTransformPipeline(
         val startNs = System.nanoTime()
         try {
             texture.updateTexImage()
+            val texImageDoneNs = System.nanoTime()
             val timestampNs = texture.timestamp
             texture.getTransformMatrix(stMatrix)
             if (!stMatrix.contentEquals(lastStMatrix)) {
@@ -543,7 +569,7 @@ internal class GlTransformPipeline(
             val window = inputMeter.add(timestampNs)
 
             // Encoder pass: the output image itself, stamped with the sensor timestamp.
-            draw(outputWidth, outputHeight, identityMat3, 1f)
+            encoderTimer.timed { draw(outputWidth, outputHeight, identityMat3, 1f) }
             val sampleFinish = framesRendered % GPU_FINISH_SAMPLE_INTERVAL == 0L
             var finishNs = 0L
             if (sampleFinish) {
@@ -552,16 +578,18 @@ internal class GlTransformPipeline(
                 finishNs = System.nanoTime() - finishStart
             }
             EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEgl, timestampNs)
+            val swapStartNs = System.nanoTime()
             if (!EGL14.eglSwapBuffers(eglDisplay, encoderEgl)) {
                 reportError("Encoder surface rejected a frame: ${eglError()}", null)
                 return
             }
+            val swapNs = System.nanoTime() - swapStartNs
 
             serviceSnapshot()
 
             if (previewEgl != EGL14.EGL_NO_SURFACE && framesRendered % previewInterval == 0L) {
                 if (EGL14.eglMakeCurrent(eglDisplay, previewEgl, previewEgl, eglContext)) {
-                    draw(previewWidth, previewHeight, previewOutFromTarget, 1f)
+                    previewTimer.timed { draw(previewWidth, previewHeight, previewOutFromTarget, 1f) }
                     EGL14.eglSwapBuffers(eglDisplay, previewEgl)
                     synchronized(statsLock) { previewFrames++ }
                 }
@@ -574,7 +602,11 @@ internal class GlTransformPipeline(
             // Sensor timestamps use the elapsed-realtime clock on REALTIME
             // devices; elsewhere this latency is only a relative indicator.
             val latencyNs = SystemClock.elapsedRealtimeNanos() - timestampNs
+            encoderTimer?.collect()
+            previewTimer?.collect()
             synchronized(statsLock) {
+                updateTexImageNs.add(texImageDoneNs - startNs)
+                encoderSwapNs.add(swapNs)
                 framesRendered++
                 frameNsSum += frameNs
                 if (frameNs > frameNsMax) frameNsMax = frameNs
@@ -851,6 +883,8 @@ internal class GlTransformPipeline(
 
     private fun releaseGl() {
         glReleased = true
+        encoderTimer?.release()
+        previewTimer?.release()
         snapshotCallback?.let { callback ->
             snapshotCallback = null
             callback(null)
@@ -893,4 +927,59 @@ internal class GlTransformPipeline(
     }
 
     private fun eglError(): String = "0x${Integer.toHexString(EGL14.eglGetError())}"
+}
+
+/**
+ * A ring of `GL_TIME_ELAPSED_EXT` queries. Results are collected a few frames
+ * later, only once available, so timing never stalls the render thread; a
+ * frame is simply not timed when its slot is still busy. Results spanning a
+ * GPU disjoint event (clock change, context loss) are discarded.
+ */
+private class GpuTimer(private val slots: Int = 8) {
+    companion object {
+        const val EXTENSION = "GL_EXT_disjoint_timer_query"
+        private const val GL_TIME_ELAPSED_EXT = 0x88BF
+        private const val GL_GPU_DISJOINT_EXT = 0x8FBB
+    }
+
+    val elapsedNs = MinMaxMean()
+    private val ids = IntArray(slots).also { GLES30.glGenQueries(slots, it, 0) }
+    private val pending = BooleanArray(slots)
+    private var next = 0
+    private val scratch = IntArray(1)
+
+    fun begin(): Boolean {
+        if (pending[next]) return false
+        GLES30.glBeginQuery(GL_TIME_ELAPSED_EXT, ids[next])
+        return true
+    }
+
+    fun end() {
+        GLES30.glEndQuery(GL_TIME_ELAPSED_EXT)
+        pending[next] = true
+        next = (next + 1) % slots
+    }
+
+    fun collect() {
+        GLES20.glGetIntegerv(GL_GPU_DISJOINT_EXT, scratch, 0)
+        val disjoint = scratch[0] != 0
+        for (slot in 0 until slots) {
+            if (!pending[slot]) continue
+            GLES30.glGetQueryObjectuiv(ids[slot], GLES30.GL_QUERY_RESULT_AVAILABLE, scratch, 0)
+            if (scratch[0] == 0) continue
+            GLES30.glGetQueryObjectuiv(ids[slot], GLES30.GL_QUERY_RESULT, scratch, 0)
+            pending[slot] = false
+            // Unsigned 32-bit nanoseconds: fine for passes far below 4 s.
+            if (!disjoint) elapsedNs.add(scratch[0].toLong() and 0xFFFFFFFFL)
+        }
+    }
+
+    fun release() = GLES30.glDeleteQueries(slots, ids, 0)
+}
+
+/** Times [block] on the GPU when a timer exists and a query slot is free. */
+private inline fun GpuTimer?.timed(block: () -> Unit) {
+    val started = this?.begin() == true
+    block()
+    if (started) this?.end()
 }

@@ -253,7 +253,8 @@ internal object QualcommCaptureBackend : CaptureBackend {
     }
 
     /**
-     * The one hidden-API access in the project. The framework validates and
+     * The one hidden-API mutation in the project ([VendorKeyCatalog] only
+     * reads). The framework validates and
      * marks the generated constrained-high-speed requests; only afterwards is
      * the AE range rewritten to the unadvertised exact target. Do not replace
      * this with JNI reflection: non-SDK enforcement applies to JNI as well.

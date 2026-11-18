@@ -1,5 +1,6 @@
 package com.sam6fa50.protocam
 
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 
 /**
@@ -10,6 +11,10 @@ internal object CaptureBackendRegistry {
     private val backends: List<CaptureBackend> = listOf(QualcommCaptureBackend, PublicCamera2Backend)
 
     val knownIds: List<String> = backends.map(CaptureBackend::id)
+
+    /** Every vendor characteristic key the HAL declares (read-only hidden API). */
+    fun vendorCharacteristicKeys(c: CameraCharacteristics): List<CameraCharacteristics.Key<*>> =
+        VendorKeyCatalog.characteristicKeys(c)
 
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection {

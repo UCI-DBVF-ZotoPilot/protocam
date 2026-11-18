@@ -657,7 +657,8 @@ internal class CameraSessionController(
         )
 
         val identity = cfg.identity
-        val sessionMeasurement = CaptureMeasurement(cfg, plan, fps)
+        val sessionMeasurement =
+            CaptureMeasurement(cfg, plan, fps, CameraOptics.from(characteristics))
         measurement = sessionMeasurement
         val generation = sessionGeneration
         val token = sessionToken

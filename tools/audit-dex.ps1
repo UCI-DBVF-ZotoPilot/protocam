@@ -31,14 +31,17 @@ $forbiddenInPlay = @(
     'vendor_frame_override',
     'dynamic_fps_flag',
     'regular_vendor_path',
-    'OP611FL1'
+    'OP611FL1',
+    'getAllVendorKeys',
+    'VendorKeyCatalog'
 )
 # Strings that must appear in the lab DEX files (proves the audit can see them).
 $requiredInLab = @(
     'HiddenApiBypass',
     'mLogicalCameraSettings',
     'qualcomm_hidden',
-    'overrideSensorFrameDuration'
+    'overrideSensorFrameDuration',
+    'getAllVendorKeys'
 )
 
 function Get-DexText([string]$apkPath) {

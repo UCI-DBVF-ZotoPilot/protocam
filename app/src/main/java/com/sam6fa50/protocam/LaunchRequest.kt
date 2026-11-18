@@ -29,6 +29,8 @@ internal data class LaunchRequest(
     val rescanModes: Boolean,
     val dumpQualification: Boolean,
     val dumpCatalog: Boolean,
+    /** Read-only camera capability dump (`CAPS` lines) for the RAW/NIR/480 FPS objectives. */
+    val dumpCapabilities: Boolean,
     /** Test-only: pin the activity to a display rotation (0/90/180/270). */
     val testOrientation: Int?,
     val run: RunOptions,
@@ -52,6 +54,7 @@ internal data class LaunchRequest(
         const val EXTRA_RESCAN_MODES = "rescan_modes"
         const val EXTRA_DUMP_QUALIFICATION = "dump_qualification"
         const val EXTRA_DUMP_CATALOG = "dump_catalog"
+        const val EXTRA_DUMP_CAPABILITIES = "dump_capabilities"
         const val EXTRA_TEST_ORIENTATION = "test_orientation"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
@@ -97,6 +100,7 @@ internal data class LaunchRequest(
                 rescanModes = intent.getBooleanExtra(EXTRA_RESCAN_MODES, false),
                 dumpQualification = intent.getBooleanExtra(EXTRA_DUMP_QUALIFICATION, false),
                 dumpCatalog = intent.getBooleanExtra(EXTRA_DUMP_CATALOG, false),
+                dumpCapabilities = intent.getBooleanExtra(EXTRA_DUMP_CAPABILITIES, false),
                 testOrientation = quarterTurn(EXTRA_TEST_ORIENTATION),
                 run = RunOptions.from(intent),
                 fromAutomation = intent.extras?.isEmpty == false

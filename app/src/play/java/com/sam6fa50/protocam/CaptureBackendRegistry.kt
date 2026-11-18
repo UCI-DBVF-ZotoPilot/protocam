@@ -1,10 +1,16 @@
 package com.sam6fa50.protocam
 
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 
 /** Play artifact registry. Vendor and hidden backends are absent at compile time. */
 internal object CaptureBackendRegistry {
     val knownIds: List<String> = listOf(PublicCamera2Backend.id)
+
+    /** Play cannot enumerate undeclared vendor tags; only advertised keys are dumped. */
+    @Suppress("UNUSED_PARAMETER")
+    fun vendorCharacteristicKeys(c: CameraCharacteristics): List<CameraCharacteristics.Key<*>> =
+        emptyList()
 
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection = when {

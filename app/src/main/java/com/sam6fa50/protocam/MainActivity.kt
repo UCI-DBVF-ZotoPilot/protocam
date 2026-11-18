@@ -43,7 +43,9 @@ import com.sam6fa50.protocam.ui.ControlId
 import com.sam6fa50.protocam.ui.HudFormatter
 import com.sam6fa50.protocam.ui.ProtoCamTheme
 import com.sam6fa50.protocam.ui.QuickControl
+import java.io.File
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 /**
  * Hosts the camera screen and glues it to the camera stack.
@@ -353,6 +355,19 @@ class MainActivity : ComponentActivity() {
             }
         }, 5_000L)
         detectionFinished = false
+        if (launch.dumpCapabilities) {
+            // Own thread so the dump never delays detection.
+            thread(name = "ProtoCamCaps", isDaemon = true) {
+                runCatching {
+                    CapabilityProbe.dump(
+                        manager,
+                        File(filesDir, CapabilityProbe.FILE_NAME),
+                        CaptureBackendRegistry::vendorCharacteristicKeys
+                    )
+                }
+                    .onFailure { error -> Log.e(TAG, "> Capability dump failed", error) }
+            }
+        }
         detectionExecutor.execute {
             val outcome = runCatching {
                 when (val selection = CaptureBackendRegistry.select(manager, requestedBackendId)) {
