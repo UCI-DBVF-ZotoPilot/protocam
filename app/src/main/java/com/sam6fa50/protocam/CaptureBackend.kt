@@ -12,7 +12,9 @@ import kotlin.math.abs
 internal enum class CadenceGuarantee {
     PUBLICLY_ADVERTISED,
     QUALIFIED_SENSOR_EXACT,
-    QUALIFIED_LINE_QUANTIZED
+    QUALIFIED_LINE_QUANTIZED,
+    /** Taken from vendor tables, never qualified: a lab probe, not a promise. */
+    EXPERIMENTAL_UNQUALIFIED
 }
 
 /** The cadence a backend promises for one requested rate. */
@@ -94,11 +96,12 @@ internal interface CaptureBackend {
         plan: HighSpeedCapturePlan
     ) = Unit
 
+    /** Last look at the framework-generated burst; returns the burst to submit. */
     fun finalizeGeneratedRequests(
         session: CameraConstrainedHighSpeedCaptureSession,
         requests: List<CaptureRequest>,
         plan: HighSpeedCapturePlan
-    ) = Unit
+    ): List<CaptureRequest> = requests
 
     fun captureResultState(result: TotalCaptureResult): String = ""
 }

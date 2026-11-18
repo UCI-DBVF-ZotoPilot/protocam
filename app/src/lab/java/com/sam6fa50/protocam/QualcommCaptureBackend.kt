@@ -7,23 +7,20 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
-import android.util.Log
 import android.util.Range
-import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /**
  * Qualified OnePlus/Qualcomm backend (`qualcomm_hidden`), lab artifact only.
  *
  * Request sequence: an advertised range containing the target goes into the
  * framework-generated constrained-high-speed request list; the exact
- * `[target,target]` range is then written into each generated request (the
- * project's one hidden-API call); and every request carries the Qualcomm
+ * `[target,target]` range is then written into each generated request
+ * ([ExactRangeMutation]); and every request carries the Qualcomm
  * dynamic-FPS session key (stepping off) plus the calibrated sensor
  * frame-duration override. The public session-parameter and vendor-controls-
  * only alternatives were measured failures (`EXPERIMENTS.md`).
  */
 internal object QualcommCaptureBackend : CaptureBackend {
-    private const val TAG = "ProtoCam"
     private const val QUALIFIED_CAMERA_ID = "2"
     private const val DYNAMIC_FPS_KEY_NAME =
         "org.codeaurora.qcamera3.sessionParameters.dynamicFPSConfig"
@@ -227,15 +224,10 @@ internal object QualcommCaptureBackend : CaptureBackend {
         session: CameraConstrainedHighSpeedCaptureSession,
         requests: List<CaptureRequest>,
         plan: HighSpeedCapturePlan
-    ) {
-        val exactRange = (plan.backendState as? VendorState)?.exactRange ?: return
-        requests.forEach { request ->
-            overwriteCaptureRequestFpsRange(request, exactRange)
-            check(request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) == exactRange) {
-                "Exact FPS range mutation did not persist"
-            }
-        }
-        Log.d(TAG, "> Rewrote validated high-speed request list to exact range $exactRange")
+    ): List<CaptureRequest> {
+        val exactRange = (plan.backendState as? VendorState)?.exactRange ?: return requests
+        ExactRangeMutation.rewrite(requests, exactRange)
+        return requests
     }
 
     override fun captureResultState(result: TotalCaptureResult): String {
@@ -250,34 +242,5 @@ internal object QualcommCaptureBackend : CaptureBackend {
                 "targetFps=${result.get(targetFpsKey)?.contentToString()}, " +
                 "sensorDynamicFps=${result.get(dynamicFpsKey)?.contentToString()}, " +
                 "dynamicModeSwitch=${result.get(modeSwitchKey)?.contentToString()}"
-    }
-
-    /**
-     * The one hidden-API mutation in the project ([VendorKeyCatalog] only
-     * reads). The framework validates and
-     * marks the generated constrained-high-speed requests; only afterwards is
-     * the AE range rewritten to the unadvertised exact target. Do not replace
-     * this with JNI reflection: non-SDK enforcement applies to JNI as well.
-     */
-    private fun overwriteCaptureRequestFpsRange(
-        request: CaptureRequest,
-        exactRange: Range<Int>
-    ) {
-        val settingsField = HiddenApiBypass
-            .getInstanceFields(CaptureRequest::class.java)
-            .first { field -> field.name == "mLogicalCameraSettings" }
-            .apply { isAccessible = true }
-        val nativeSettings = settingsField.get(request)
-        val setMethod = HiddenApiBypass.getDeclaredMethod(
-            nativeSettings.javaClass,
-            "set",
-            CaptureRequest.Key::class.java,
-            Any::class.java
-        ).apply { isAccessible = true }
-        setMethod.invoke(
-            nativeSettings,
-            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-            exactRange
-        )
     }
 }

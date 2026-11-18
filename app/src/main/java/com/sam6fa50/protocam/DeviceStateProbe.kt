@@ -60,8 +60,7 @@ internal object RadioAdvisory {
 
     fun hint(guarantee: CadenceGuarantee, airplaneModeOn: Boolean): String? = when {
         airplaneModeOn -> null
-        guarantee == CadenceGuarantee.QUALIFIED_SENSOR_EXACT ||
-                guarantee == CadenceGuarantee.QUALIFIED_LINE_QUANTIZED -> CELLULAR_HINT
+        guarantee != CadenceGuarantee.PUBLICLY_ADVERTISED -> CELLULAR_HINT
         else -> null
     }
 }

@@ -197,8 +197,9 @@ scope:
 
 1. **The Arducam B0332 board has no IR-cut filter**, so the real module
    records near-infrared light. The report assumed the phone's cameras block
-   NIR; **that is not yet verified on this phone** (user, 2026-11-17) and is
-   now parked objective P2.
+   NIR; **that was wrong for this phone**. An IR remote's LED is visible on
+   every camera (user, 2026-11-17), so some NIR leaks through. How much is
+   still unmeasured (parked objective P2).
 2. **The module reaches 100–120 FPS only as 8-bit MJPEG** through a bridge
    chip with gamma, sharpening, and auto-exposure. The target is a processed
    8-bit image, so the phone's lack of RAW matters much less.
@@ -248,7 +249,8 @@ Order of work on the phone:
    choice. The HUD and evidence lines name the profile ID, version, and
    calibration status. Every take logs the exposure mismatch (phone exposure
    versus the target's). The UI states the hard limits: no global
-   shutter under fast motion, no trigger timing; NIR unverified (P2).
+   shutter under fast motion, no trigger timing; NIR response weak and
+   unmeasured (P2).
 6. **3f: Gyro rolling-shutter rotation correction** folded into the geometry
    mesh, using the logged skew and gyro–frame time alignment. It can only
    correct rotation, not translation or moving objects.
@@ -356,6 +358,85 @@ interval while 0 frames are missing. Frame numbers in batched public
 requests evidently do not step by 1. Log the delta distribution before
 treating the counter as a failure signal.
 
+### 3b status (2026-11-17): done and device-checked
+
+**Profile model** (`emulation/EmulationProfile.kt`, pure Kotlin, unit-tested):
+- `EmulationProfiles.OV9281_B0332` (`ov9281-b0332@1`, uncalibrated) carries
+  every parameter in the report's table.
+- Each parameter has its value, min–max range, basis (`DOC`/`MEAS`/`PHYS`/`EST`)
+  and confidence. Where the report gives two confidences, the lower is used.
+- Overrides are applied in order (later wins): the built-in profile, then
+  `<external files>/profiles/ov9281-b0332.properties` (`key=value` lines,
+  pushed over ADB for calibration), then `--es profile_params "k=v,k=v"`.
+- Out-of-range overrides are kept for sweeps but flagged. Bad entries are
+  logged, never fatal.
+- Select it with `--es emulation_profile ov9281`. A profile always routes
+  through the GPU.
+- Status and evidence lines gain
+  `profile=ov9281-b0332@1 uncalibrated overrides=[…]`.
+
+**GPU stage** (`GlTransformPipeline`) is now two passes:
+1. Geometry pass: crop/scale/rotate/mirror and the test pattern, from the
+   camera texture into an output-size RGBA8 texture.
+2. Photometric pass: from that texture to the encoder surface (sensor
+   timestamp unchanged), the preview, and snapshots.
+
+- The preview now draws from the recorded output texture, so it shows
+  exactly what is encoded. That covers **P4 for everything the photometric
+  pass does**.
+- Photometric work must depend only on output-pixel position, so all
+  targets stay identical.
+- The photometric pass so far does mono only: Rec. 709 for the Mono effect,
+  or the profile's normalized weights. 3d adds linearization (from the
+  reported tone curve), vignetting, PSF, gamma, and sharpening.
+- GPU timers now report `gpuGeometryNs` and `gpuEncoderNs` separately.
+- RGBA8 is enough for an 8-bit camera source. Move to RGBA16F only if a
+  later linear-light step needs it.
+
+**Device checks (2026-11-17, airplane mode on; logs `test-logs/3b_t*.log`):**
+
+| Check | Result |
+| --- | --- |
+| T1, test pattern, 1280x720 GPU at 100 FPS | Preview probe passed: rotation 90, round disc, `previewOk=true`. The geometry texture's row order is right. Sensor 0 missing. 11 GPU-only frames were lost at frame 45, from the synchronous test-only probe; earlier pattern runs lost 6–8 at the same frame. |
+| T2, timing, 1080p → 720p GPU at 100 FPS, 20 s | 1,990 frames, 0 missing (sensor, GPU, encoder). |
+| T3, `--es emulation_profile ov9281 --es profile_params gamma=2.4,monoWeightR=0.5` | 0 missing. The profile resolved and was tagged as `ov9281-b0332@1 uncalibrated overrides=[gamma=2.4,monoWeightR=0.5] outOfRange=[monoWeightR]`. Normalized mono weights: 0.427/0.316/0.256. |
+
+T2 GPU cost, against M1's single pass:
+
+| Pass | T2 (split stage) | M1 (single pass) |
+| --- | --- | --- |
+| Geometry | 0.24 ms | — |
+| Encoder | 0.15 ms | 0.24 ms (did both jobs) |
+| Preview | 0.49 ms | 0.69 ms |
+
+The encoder path costs 0.15 ms more of GPU time. Mean CPU frame time rose
+from 1.67 to 2.18 ms, still with 0 drops at 100 FPS.
+
+### Frame-rate table → selectable modes (assessed 2026-11-17)
+
+The public catalog already offers everything in the public high-speed table:
+- cameras 0 and 2: 120 FPS at 3840x2160, 3840x1608, 2580x1080, 1920x1080,
+  1280x720, 720x480 and 640x480, and 240 FPS at 1920x1080, 1280x720, 720x480
+  and 640x480;
+- cameras 3 and 4: 120 and 240 FPS at 1920x1080, 1280x720, 720x480 and
+  640x480.
+
+The vendor tables add exactly one new selectable rate:
+- **480 FPS at 1280x720 and 1920x1080 on the main camera** (IDs 0 and 2).
+- It should appear in the lab catalog as an *experimental, unqualified* rate
+  only after a P5 route has worked. Until then a "480" chip would only
+  produce a failed session.
+
+Nothing else is new:
+- No new sizes: the HFR configurations reuse the public sizes.
+- `CustomHFRFpsTable` and `com.oplus.available.stream.fps.ranges` cap
+  regular sessions at 60 and 30 FPS.
+- The ultrawide and tele modes (1920x1080@240 and 2048x1152@240) match what
+  is already offered.
+- The sensor-mode table (2048x1152@240/480, 4096x2304@120, 3840x2160@120) is
+  the readout behind the existing modes. It is worth showing as mode detail,
+  not as new choices.
+
 Deferred until a real module exists: physically scaled noise synthesis and
 fixed-pattern noise; measured or spatially varying PSF; MJPEG artifact
 emulation; exposure-bracketed tone-curve calibration and local-tone-mapping
@@ -401,25 +482,85 @@ the routes listed.
     `McxRawCallbackInfo`, and `com.qti.chi.rawcbinfo.*`. They may deliver
     RAW alongside a processed stream. Next RAW experiment: a lab session with
     those parameters set, logging what the HAL accepts and returns.
-- **P2: NIR sensitivity of this phone's cameras.** Unverified. Test each
-  camera with an IR LED (TV remote, 850/940 nm source) and in RAW where
-  available; check front, ultrawide, and macro cameras separately.
+  - Their value types, from the typed dump (`test-logs/3b_caps_types.txt`):
+    - `EnableIdealRAW`: `byte[]`
+    - `RawCbSourceType`: `int[]`
+    - `McxRawCallbackInfo`: `byte[]`
+    - `com.qti.chi.rawcbinfo.IdealRaw` and `.RawSize`: `byte[]`
+    - `com.oplus.skiprawstream.list`: `int[]`
+    - `com.oplus.isShortRaw`: `byte[]`
+
+    The experiment can now set correctly typed values. Start with
+    `EnableIdealRAW=[1]` in a regular session that has a RAW output, then
+    the same in a high-speed session.
+- **P2: NIR sensitivity of this phone's cameras.** **Some NIR response
+  confirmed (user, 2026-11-17).**
+  - Test: an IR TV remote's LED was easily visible as a faint purple spot
+    on camera 2 in ProtoCam, and the other cameras saw it as well.
+  - The wavelength was not measured. Consumer remotes are usually 940 nm
+    (some 850 nm), so 940 nm is the working assumption.
+  - The purple tint fits NIR leaking through the IR-cut filter and
+    registering in the colour-filter dyes, mostly red and blue.
+  - The magnitude is unknown. A remote LED is a bright point source, so
+    seeing it shows that NIR leaks through. It does not show that a scene
+    lit by NIR would image usefully.
+  - The OV9281 has no IR-cut filter. Its QE(940)/QE(850) is only about 0.45,
+    and yet it is still strongly NIR-sensitive.
+  - Next:
+    1. Measure the response in RAW (public RAW, 4096x3072 at 30 FPS):
+       remote LED and a white reference, per CFA channel, on each camera.
+    2. Then image a scene lit by an 850/940 nm illuminator, if the
+       downstream teams use one.
+    3. Decide whether the profile gets an NIR-leak term: P2 data feeding
+       3d's RGB→mono fit.
 - **P3: RAW photography merged with the transform pipeline.** Real time is
   not required. Running RAW captures (bursts or sequences) through the same
   emulation profile offline or on-device strengthens the app's purpose.
-- **P4: Emulated camera preview.** The on-screen preview should show the
+- **P4: Emulated camera preview.** Met by 3b for everything the photometric
+  pass does: the preview draws from the recorded output texture. Originally:
+  the on-screen preview should show the
   emulated output, not only the encoded file. High priority.
-- **P5: 480 FPS.** Confirmed in the HAL's own tables (3a). The main sensor's
-  vendor `CustomHFRConfigurations` lists 1280x720 and 1920x1080 at
+- **P5: 480 FPS. The sensor reads out at 480 FPS; delivery is still capped
+  at 30 frames per second.** The HAL's own tables list it (3a): the main
+  sensor's vendor `CustomHFRConfigurations` has 1280x720 and 1920x1080 at
   `[480,480]`, and its sensor-mode table has `2048x1152@480`. Only the public
-  list stops at 240. Routes, in order:
-  1. The lab backend's existing post-validation AE-range rewrite, targeting
-     `[480,480]` from a validated 240 session. The batch size the framework
-     derives from 240 may need matching.
-  2. `sessionParameters.ForceSensorMode` set to the 480 mode.
-  3. The per-pipeline `Batch` / `UsecaseFPS` properties.
+  list stops at 240.
 
-  GPU budget at 480 FPS: 2.08 ms per frame; the encoder pass is 0.24 ms.
+  **Probe results** (lab backends `qualcomm_hfr_probe*`, camera 2, 1280x720,
+  10 s each, 2026-11-17; logs `test-logs/3b_h*.log`):
+
+  | Variant | Result |
+  | --- | --- |
+  | Base: session `[480,480]`, burst generated from `[240,240]` (4 requests, preview + encoder), each request rewritten to `[480,480]` | The session configured and streamed with 0 failures. **Frames inside each group are exactly 2,083,333 ns apart (1/480 s)**, with 2.078 ms exposure. But only groups of 4 arrive, every 133 ms: 30 frames/s, and the result reports a 33.3 ms frame duration. |
+  | `_x2` (8-request burst) | Groups of 8 every 266 ms: still 30 frames/s, plus 25 lost buffers. |
+  | `_x4` (16 requests, = 480/30) | Fatal camera device error (error 4) within 0.6 s. |
+  | `_vd` (Qualcomm `disableFPSLimits` + `overrideSensorFrameDuration` = 2,083,333 ns) | Every capture failed; no results. |
+  | `_vd_x4` | Every capture failed; no results. |
+  | `_fd` (public `SENSOR_FRAME_DURATION` = 1/480 s) | Same as the base probe; the key is ignored. |
+  | `_fd_dyn` (`_fd` plus the dynamic-FPS lock) | Same as the base probe. |
+  | Base through the GPU path (one output, so the framework builds 8-request batches) | Uniform 33.3 ms spacing: plain 30 FPS, no 480 FPS groups. |
+
+  **Reading:** the session parameter does get a 480-capable readout mode
+  (the 2.083 ms in-group spacing is the 480 FPS line timing). But the HAL
+  paces requests at 30 per second, so it isn't running its HFR batch
+  pipeline for this configuration. "Burst at 480" (4 consecutive 1/480 s
+  frames per group) already works and may be useful for short-event
+  capture.
+
+  **Next routes, in order:**
+  1. `sessionParameters.ForceSensorMode` (`byte[]`) and
+     `SensorModesInConfig` (`byte[]`), to pin the 480 mode explicitly.
+  2. The per-pipeline `UsecaseFPS` / `Batch` properties (`byte[]`).
+  3. Read the publicly released CHI use-case selection on CodeLinaro to see
+     how the HFR batch size is derived. The 5th column of
+     `CustomHFRConfigurations` is 1 for every row, possibly a batch maximum.
+  4. The lab `SessionConfiguration` operating-mode integer (vendor modes
+     start at 0x8000), instead of the public high-speed mode.
+
+  Budget: at 480 FPS a frame is 2.08 ms. The split GPU stage's encoder path
+  (geometry plus encoder pass) is 0.39 ms of GPU time, but CPU-side frame
+  time averages about 2 ms. A 480 output would need the preview skipped and
+  the passes fused when the photometric pass does nothing.
 - **P6: Arbitrary frame-rate capture.** For later; the backend, profile, and
   catalog refactors were designed to allow it.
 
@@ -431,7 +572,8 @@ Needs the user (outside the code):
 - Ask the downstream teams which SKU/filter they use, under what lighting
   (any IR?), and at what exposure and frame rate their pipelines were tuned.
 
-Known physical limits (stated in the UI and docs): NIR response unverified
-(P2: no IR colour filter reported, but the IR-cut filter is physical), no true
+Known physical limits (stated in the UI and docs): NIR response present but
+attenuated and unmeasured (P2: an IR remote is visible on every camera; no
+IR colour filter is reported), no true
 global shutter under fast motion, no hardware trigger/strobe timing, motion
 blur set by the phone's auto-exposure.

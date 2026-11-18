@@ -12,6 +12,9 @@ internal object CaptureBackendRegistry {
     fun vendorCharacteristicKeys(c: CameraCharacteristics): List<CameraCharacteristics.Key<*>> =
         emptyList()
 
+    @Suppress("UNUSED_PARAMETER")
+    fun vendorKeyType(key: CameraCharacteristics.Key<*>): String? = null
+
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection = when {
         requestedId != null && requestedId != PublicCamera2Backend.id ->

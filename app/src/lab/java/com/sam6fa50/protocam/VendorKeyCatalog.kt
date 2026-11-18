@@ -36,4 +36,11 @@ internal object VendorKeyCatalog {
     }.onFailure { error ->
         Log.w(TAG, "> Vendor key enumeration failed: ${error.javaClass.simpleName}: ${error.message}")
     }.getOrDefault(emptyList())
+
+    /** The tag's Java value type (e.g. `int[]`), so experiments set correctly typed values. */
+    fun typeName(key: CameraCharacteristics.Key<*>): String? = runCatching {
+        val nativeKey = HiddenApiBypass.invoke(CameraCharacteristics.Key::class.java, key, "getNativeKey")
+        val type = HiddenApiBypass.invoke(nativeKey.javaClass, nativeKey, "getType") as? Class<*>
+        type?.simpleName
+    }.getOrNull()
 }

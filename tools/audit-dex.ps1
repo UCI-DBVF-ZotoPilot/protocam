@@ -33,7 +33,10 @@ $forbiddenInPlay = @(
     'regular_vendor_path',
     'OP611FL1',
     'getAllVendorKeys',
-    'VendorKeyCatalog'
+    'VendorKeyCatalog',
+    'QualcommHfrProbeBackend',
+    'CustomHFRConfigurations',
+    'ExactRangeMutation'
 )
 # Strings that must appear in the lab DEX files (proves the audit can see them).
 $requiredInLab = @(

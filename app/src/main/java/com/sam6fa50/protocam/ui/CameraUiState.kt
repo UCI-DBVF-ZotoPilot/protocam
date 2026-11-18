@@ -61,6 +61,7 @@ internal object HudFormatter {
         CadenceGuarantee.PUBLICLY_ADVERTISED -> "advertised"
         CadenceGuarantee.QUALIFIED_SENSOR_EXACT -> "exact"
         CadenceGuarantee.QUALIFIED_LINE_QUANTIZED -> "line-quantized"
+        CadenceGuarantee.EXPERIMENTAL_UNQUALIFIED -> "experimental"
     }
 
     fun hud(

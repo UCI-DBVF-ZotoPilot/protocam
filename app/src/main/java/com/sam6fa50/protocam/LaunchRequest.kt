@@ -15,7 +15,11 @@ internal data class OutputRequest(
     val scaleMode: ScaleMode,
     val effect: FrameEffect,
     val testPattern: Boolean,
-    val forceGpu: Boolean
+    val forceGpu: Boolean,
+    /** Built-in emulation profile id (`ov9281` or `ov9281-b0332`), resolved later. */
+    val profileId: String?,
+    /** `key=value,key=value` overrides for the profile, for sweeps. */
+    val profileParams: String?
 )
 
 /**
@@ -56,6 +60,8 @@ internal data class LaunchRequest(
         const val EXTRA_DUMP_CATALOG = "dump_catalog"
         const val EXTRA_DUMP_CAPABILITIES = "dump_capabilities"
         const val EXTRA_TEST_ORIENTATION = "test_orientation"
+        const val EXTRA_EMULATION_PROFILE = "emulation_profile"
+        const val EXTRA_PROFILE_PARAMS = "profile_params"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
 
@@ -79,11 +85,14 @@ internal data class LaunchRequest(
                     else -> FrameEffect.NONE
                 },
                 testPattern = intent.getBooleanExtra(EXTRA_TEST_PATTERN, false),
-                forceGpu = intent.getBooleanExtra(EXTRA_FORCE_GPU, false)
+                forceGpu = intent.getBooleanExtra(EXTRA_FORCE_GPU, false),
+                profileId = intent.getStringExtra(EXTRA_EMULATION_PROFILE)?.takeIf { it.isNotBlank() },
+                profileParams = intent.getStringExtra(EXTRA_PROFILE_PARAMS)?.takeIf { it.isNotBlank() }
             )
             val hasOutput = output.width != null || output.height != null ||
                     output.rotationDegrees != null || output.mirror ||
-                    output.effect != FrameEffect.NONE || output.testPattern || output.forceGpu
+                    output.effect != FrameEffect.NONE || output.testPattern || output.forceGpu ||
+                    output.profileId != null
             return LaunchRequest(
                 backendId = intent.getStringExtra(EXTRA_CAPTURE_BACKEND),
                 mode = ModeRequest(

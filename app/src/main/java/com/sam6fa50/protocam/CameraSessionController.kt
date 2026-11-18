@@ -644,8 +644,11 @@ internal class CameraSessionController(
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.requestFpsRange)
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
-        val requestList = session.createHighSpeedRequestList(request)
-        cfg.backend.finalizeGeneratedRequests(session, requestList, plan)
+        val requestList = cfg.backend.finalizeGeneratedRequests(
+            session,
+            session.createHighSpeedRequestList(request),
+            plan
+        )
         // Qualification runs need per-frame sensor results for the whole run.
         val keepCallback = options.qualifySeconds > 0
         Log.d(

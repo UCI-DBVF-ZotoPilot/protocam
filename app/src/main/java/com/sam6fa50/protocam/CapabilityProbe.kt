@@ -32,12 +32,21 @@ internal object CapabilityProbe {
      *   camera; the public key list omits vendor tags the HAL does not
      *   advertise, so the lab flavor enumerates them (empty in Play).
      */
-    fun dump(manager: CameraManager, file: File, vendorKeys: VendorKeys) {
-        file.printWriter().use { writer -> writer.dumpAll(manager, vendorKeys) }
+    fun dump(
+        manager: CameraManager,
+        file: File,
+        vendorKeys: VendorKeys,
+        typeOf: (CameraCharacteristics.Key<*>) -> String?
+    ) {
+        file.printWriter().use { writer -> writer.dumpAll(manager, vendorKeys, typeOf) }
         Log.i(TAG, "> CAPS written: ${file.absolutePath} (${file.length()} bytes)")
     }
 
-    private fun PrintWriter.dumpAll(manager: CameraManager, vendorKeys: VendorKeys) {
+    private fun PrintWriter.dumpAll(
+        manager: CameraManager,
+        vendorKeys: VendorKeys,
+        typeOf: (CameraCharacteristics.Key<*>) -> String?
+    ) {
         val ids = LinkedHashSet<String>()
         manager.cameraIdList.forEach { id ->
             ids += id
@@ -49,10 +58,14 @@ internal object CapabilityProbe {
             runCatching { dumpCamera(id, manager.getCameraCharacteristics(id), vendorKeys) }
                 .onFailure { error -> println("> CAPS camera=$id unreadable: ${error.message}") }
         }
-        // Names of every declared vendor tag, present or not, for the request-side routes.
+        // Every declared vendor tag, present or not, with its value type, for
+        // the request-side routes (session parameters are set by name and type).
         ids.firstOrNull()?.let { id ->
-            val names = vendorKeys(manager.getCameraCharacteristics(id)).map { it.name }.sorted()
-            println("> CAPS vendorDeclared count=${names.size} " + names.joinToString(","))
+            val declared = vendorKeys(manager.getCameraCharacteristics(id)).sortedBy { it.name }
+            println(
+                "> CAPS vendorDeclared count=${declared.size} " +
+                        declared.joinToString(",") { key -> "${key.name}:${typeOf(key) ?: "?"}" }
+            )
         }
         println("> CAPS done")
     }

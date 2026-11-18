@@ -1,13 +1,14 @@
 package com.sam6fa50.protocam
 
 import android.content.Intent
+import com.sam6fa50.protocam.emulation.EmulationProfile
 
 /**
  * What is written to the encoder, independent of the physical source mode.
  *
  * When [resolution] equals the source size and no rotation, mirror, effect,
- * or test pattern is requested, the camera feeds the codec directly (lowest
- * overhead). Anything else routes through the GPU transform stage.
+ * profile, or test pattern is requested, the camera feeds the codec directly
+ * (lowest overhead). Anything else routes through the GPU transform stage.
  */
 internal data class OutputSpec(
     val resolution: CaptureResolution,
@@ -16,11 +17,13 @@ internal data class OutputSpec(
     val scaleMode: ScaleMode = ScaleMode.CROP,
     val effect: FrameEffect = FrameEffect.NONE,
     val testPattern: Boolean = false,
-    val forceGpu: Boolean = false
+    val forceGpu: Boolean = false,
+    /** Camera appearance emulation applied by the GPU photometric pass. */
+    val profile: EmulationProfile? = null
 ) {
     fun requiresGpu(source: CaptureResolution): Boolean =
         forceGpu || testPattern || resolution != source || rotationDegrees != 0 || mirror ||
-                effect != FrameEffect.NONE
+                effect != FrameEffect.NONE || profile != null
 
     val transformSpec: OutputTransformSpec
         get() = OutputTransformSpec(rotationDegrees, mirror, scaleMode)
@@ -79,6 +82,7 @@ internal data class CaptureConfig(
     fun modeTag(measuredFps: Double? = null): String =
         "backend=${backend.id}, camera=$cameraId, source=${sourceResolution.tag}, " +
                 "output=${output.resolution.tag}, pipeline=$pipelineLabel, " +
+                (output.profile?.let { profile -> "profile=${profile.compact()}, " } ?: "") +
                 "requested=$requestedFps, effective=${"%.3f".format(cadence.effectiveFps)}, " +
                 "measured=${measuredFps?.let { "%.3f".format(it) } ?: "n/a"}, " +
                 "guarantee=${cadence.guarantee}"

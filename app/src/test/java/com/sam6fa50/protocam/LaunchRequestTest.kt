@@ -1,6 +1,7 @@
 package com.sam6fa50.protocam
 
 import android.content.Intent
+import com.sam6fa50.protocam.emulation.EmulationProfiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -56,6 +57,28 @@ class LaunchRequestTest {
         assertEquals(RunOptions(qualifySeconds = 25, autoRecordSeconds = 5), request.run)
         assertEquals(270, request.testOrientation)
         assertTrue(request.fromAutomation)
+    }
+
+    @Test
+    fun emulationProfileAloneRequestsGpuOutput() {
+        val request = LaunchRequest.from(
+            Intent()
+                .putExtra("emulation_profile", "ov9281")
+                .putExtra("profile_params", "gamma=2.4")
+        )
+        val output = requireNotNull(request.output)
+        assertEquals("ov9281", output.profileId)
+        assertEquals("gamma=2.4", output.profileParams)
+        assertNull(output.width)
+        assertNull(LaunchRequest.from(Intent().putExtra("emulation_profile", " ")).output)
+    }
+
+    @Test
+    fun profileRoutesThroughTheGpu() {
+        val source = CaptureResolution(1280, 720)
+        assertFalse(OutputSpec.direct(source).requiresGpu(source))
+        val emulated = OutputSpec(source, profile = EmulationProfiles.OV9281_B0332)
+        assertTrue(emulated.requiresGpu(source))
     }
 
     @Test

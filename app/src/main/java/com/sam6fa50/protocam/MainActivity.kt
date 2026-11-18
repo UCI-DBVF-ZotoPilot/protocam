@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.createBitmap
+import com.sam6fa50.protocam.emulation.EmulationProfile
+import com.sam6fa50.protocam.emulation.EmulationProfiles
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
 import com.sam6fa50.protocam.ui.CameraActions
 import com.sam6fa50.protocam.ui.CameraScreen
@@ -62,6 +64,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "ProtoCam"
         private const val MAX_AUTOMATIC_FALLBACKS = 2
+        private const val PROFILE_DIR = "profiles"
 
         /** Curated encoder output sizes offered by the output control. */
         private val CURATED_OUTPUTS = listOf(
@@ -362,7 +365,8 @@ class MainActivity : ComponentActivity() {
                     CapabilityProbe.dump(
                         manager,
                         File(filesDir, CapabilityProbe.FILE_NAME),
-                        CaptureBackendRegistry::vendorCharacteristicKeys
+                        CaptureBackendRegistry::vendorCharacteristicKeys,
+                        CaptureBackendRegistry::vendorKeyType
                     )
                 }
                     .onFailure { error -> Log.e(TAG, "> Capability dump failed", error) }
@@ -523,8 +527,29 @@ class MainActivity : ComponentActivity() {
             scaleMode = request.scaleMode,
             effect = request.effect,
             testPattern = request.testPattern,
-            forceGpu = request.forceGpu
+            forceGpu = request.forceGpu,
+            profile = request.profileId?.let { id -> resolveProfile(id, request.profileParams) }
         )
+    }
+
+    /**
+     * Built-in profile, then `files/profiles/<id>.properties` in the app's
+     * external files directory (calibration data, pushed over ADB), then
+     * the `profile_params` extra. Problems are logged and never fatal.
+     */
+    private fun resolveProfile(id: String, params: String?): EmulationProfile? {
+        val canonical = EmulationProfiles.byId(id)?.id ?: id
+        val file = getExternalFilesDir(PROFILE_DIR)?.let { dir -> File(dir, "$canonical.properties") }
+        val fileText = file?.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+        val resolution = EmulationProfiles.resolve(id, fileText, params)
+        resolution.problems.forEach { problem -> Log.w(TAG, "> Emulation profile: $problem") }
+        resolution.profile?.let { profile ->
+            Log.i(
+                TAG,
+                "> Emulation profile: ${profile.compact()}, file=${if (fileText != null) file?.path else "none"}"
+            )
+        }
+        return resolution.profile
     }
 
     /** Portrait outputs are rotated upright for the device's natural orientation. */
