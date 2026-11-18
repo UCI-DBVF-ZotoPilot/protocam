@@ -190,6 +190,10 @@ internal class RawProbe(
     private var images = 0
     private var minDelta = Long.MAX_VALUE
     private var maxDelta = 0L
+    private var exposureMin = Long.MAX_VALUE
+    private var exposureMax = 0L
+    private var isoMin = Int.MAX_VALUE
+    private var isoMax = 0
     private var failures = 0
     private var bufferLost = 0
     private var encodedFrames = 0
@@ -348,13 +352,17 @@ internal class RawProbe(
             }
         ).apply {
             val exposure = request.exposureNs
+            val highSpeed = request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED
+            val planned = plan?.let { if (forSession) it.sessionFpsRange else it.requestFpsRange }
             if (exposure != null) {
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                 set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
                 set(CaptureRequest.SENSOR_SENSITIVITY, request.iso ?: 100)
-                set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(minDuration, exposure))
-            } else {
-                val planned = plan?.let { if (forSession) it.sessionFpsRange else it.requestFpsRange }
+                // The planned frame time, not RAW's advertised 30 FPS minimum.
+                set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(expectedFrameNs ?: minDuration, exposure))
+            }
+            // High-speed request lists need the range even with AE off.
+            if (exposure == null || highSpeed) {
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, planned ?: targetRange(minDuration))
             }
             plan?.let { backend?.applyRequestSettings(this, characteristics, it) }
@@ -493,6 +501,14 @@ internal class RawProbe(
                 }
                 lastTimestamp = timestamp
                 frames++
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
+                    exposureMin = minOf(exposureMin, it)
+                    exposureMax = maxOf(exposureMax, it)
+                }
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let {
+                    isoMin = minOf(isoMin, it)
+                    isoMax = maxOf(isoMax, it)
+                }
                 recorder?.onResult(timestamp, frameMetadata(result))
                 if (request.shadingMap && shadingPath == null) saveShadingMap(result)
                 results[timestamp] = result
@@ -726,6 +742,8 @@ internal class RawProbe(
                     "deltaNs=[${if (frames > 1) minDelta else 0},$maxDelta] failures=$failures " +
                     "bufferLost=$bufferLost encodedFrames=$encodedFrames privateImages=$privateImages imageFps=${"%.3f".format(imageFps())} " +
                     "imageDeltaNs=[${if (images > 1) minImageDelta else 0},$maxImageDelta] " +
+                    "exposureNsRange=[${if (frames > 0) exposureMin else 0},$exposureMax] " +
+                    "isoRange=[${if (frames > 0) isoMin else 0},$isoMax] " +
                     "firstResult{${firstResultLine ?: "none"}} " +
                     "stats{${lastStats?.compact() ?: "none"}} dng=${dngPath ?: "none"} " +
                     "shading=${if (request.shadingMap) shadingPath ?: "not-delivered" else "off"}"

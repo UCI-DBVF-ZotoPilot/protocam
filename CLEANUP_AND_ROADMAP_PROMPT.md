@@ -458,6 +458,151 @@ shows the trade-off.
 
 C2 and C3 each lost 7 GPU-only frames to the synchronous test-only probe.
 
+### Readiness assessment (2026-11-18): is OV9281 @ 100 FPS emulated "decently"?
+
+**Answer: not yet, and not yet provable.**
+- **Timing** is production-grade and proven.
+- **Geometry** is modelled, but its accuracy on the emulated output was never
+  measured, and its numbers are datasheet estimates.
+- **Appearance:** apart from mono conversion, the OV9281's look is absent
+  from the live path. Tone, vignetting, blur, noise and AE are still the
+  phone ISP's. The offline RAW tool has them, but nothing real has gone
+  through it yet.
+- **Fixed by physics:** no NIR, and rolling shutter. Exposure was on this
+  list too, but the lab path now controls it (step 1 below, proven
+  2026-11-18).
+
+**What "decent" should mean.** No standard defines camera substitution. The
+scoping report's rule is equivalence through the downstream task, per
+condition, against a pre-registered margin. Three tiers:
+
+| Tier | Claim | Provable without a B0332? |
+| --- | --- | --- |
+| T1 internal validity | The output equals what the profile specifies (FOV, distortion, tone, vignetting, noise, rate) | **Yes.** Measure the emulated output itself. |
+| T2 plausibility | Every parameter traced to the datasheet, physics or an estimate with a range, and the parameters that matter ranked by a sensitivity sweep | **Yes**, except that running downstream pipelines needs the teams or an in-repo stand-in (AprilTag/ORB). |
+| T3 external validity | Downstream task metrics within a margin of a real B0332 | **No.** It needs the module and a paired capture. |
+
+"Decent" = T1 + T2 + the physical limits stated in the UI. "Equivalent" needs
+T3.
+
+**Scorecard, live path** (camera → GPU → H.264, lab `qualcomm_hidden`, 100
+FPS):
+
+| Property | OV9281 / B0332 target | Now | Evidence | State |
+| --- | --- | --- | --- | --- |
+| Frame rate | 100 FPS | 100.000 FPS, 0 missing | QUAL lines across many runs | **Done, proven** |
+| Timestamps | Per-frame | Sensor timestamps kept into the MP4 | 3a/3b | **Done** |
+| Resolution and crop | 1280x720 of 1280x800, top crop | Implemented | 3c C1 | Done; crop placement is an estimate |
+| Field of view | 70° HFOV | fx = 914 from the phone's 72.5° | 3c C1 | Done; coverage 0.915 (corners black with k1 = −0.10) |
+| Distortion | M12 barrel, unpublished | Brown–Conrady, k1 = −0.10 placeholder | Unit tests only | **Unmeasured on output; value an estimate** |
+| Principal point | Unpublished | Centre-ish estimate | — | Estimate (non-720 bug fixed today) |
+| Mono response | Panchromatic, no IR-cut | Profile weights on gamma-encoded RGB | 3b T3 | **Partial:** weights estimated, applied before linearization |
+| NIR | Strong (no IR-cut) | Phone leaks a little (IR remote visible) | P2 | **Physical limit**; faithful only under low-NIR light |
+| Tone curve and gamma | Bridge gamma, about 2.2 (estimate) | Phone ISP tone curve | Curve reported, 256 points (3a) | **Missing (3d)** |
+| Vignetting | about 60% corners (estimate) | Flat (the ISP corrects shading) | RAW corners at 27% before correction (B3) | **Missing (3d)** |
+| Sharpness / PSF | M12 PSF plus bridge sharpening | Phone ISP sharpening and denoise | — | **Missing (3d);** can add blur, cannot undo the phone's processing |
+| Noise | 3 µm pixels, about 2.5 e⁻ read noise (estimate) | Phone's denoised output at ISO 2,700–6,400 indoors | — | **Missing;** needs the phone's noise curve for a top-up |
+| Auto-exposure | Bridge AE, target unknown (about 119 DN estimated) | Phone AE | — | **Missing;** a digital-gain AE emulation is possible |
+| Exposure and motion blur | Varies with AE, ≤ 10 ms | Pinned at 8.000 ms in the capture path; **manual exposure and ISO proven on the lab forced path** (0.1–9.5 ms at 100 FPS) | Step 1 results | **Controllable (lab)**; not yet wired into the capture path |
+| Shutter | Global | Rolling, 5.6–6.0 ms skew | 3a, RAW metadata | **Not corrected** (3f gyro rotation correction not built) |
+| Output encoding | MJPEG, quality about 85 (estimate), or Y8 | H.264, 20 Mbps, neutral chroma | — | **Different artifact class;** no Y8 or MJPEG output |
+
+**Offline RAW path** (`tools/raw-emulate.py`): linear source, phone shading
+divided out, plus geometry, vignetting, PSF, AE, noise, gamma and sharpening,
+so it covers most of the rows marked missing above. Unproven: no real
+sequence has been emulated, the numpy path is untested, and rolling
+shutter, NIR and exposure are the same physical gaps.
+
+**What is left to prove "decent" (T1 + T2), in order of value per effort:**
+
+1. **Manual exposure on the lab forced high-speed path: DONE, it works
+   (2026-11-18; logs `test-logs/3r_e*.log`).**
+   - The run used the RAW probe with `qualcomm_hidden` at 100 FPS on
+     camera 2, with `--el raw_exposure_ns N --ei raw_iso N` (AE off). The
+     probe now keeps the AE frame-rate range, which high-speed request
+     lists require, and uses the planned 10 ms frame duration.
+   - Every frame reported exactly the requested exposure and ISO, at
+     100.000 FPS with 0 failures.
+   - The RAW signal proves the sensor really changed. Green signal above
+     black (64.1):
+
+     | Setting | Signal above black | Ratio to 8 ms / ISO 4000 | Expected |
+     | --- | --- | --- | --- |
+     | auto (8 ms pinned, ISO 4,169–4,392) | 28.1 DN | — | — |
+     | 8 ms, ISO 4000 | 26.5 DN | 1.00 | 1.00 |
+     | 4 ms, ISO 4000 | 13.3 DN | 0.50 | 0.50 |
+     | 2 ms, ISO 4000 | 6.6 DN | 0.25 | 0.25 |
+     | 8 ms, ISO 1000 | 6.5 DN | 0.245 | 0.25 |
+     | 9.5 ms, ISO 4000 | 32.0 DN | 1.21 | 1.19 |
+     | 0.1 ms, ISO 4000 | 0.4 DN | 0.015 | 0.012 |
+
+   - The 0.1 ms request comes back as 98,958 ns, which is 19 lines of
+     5.21 µs (1,920 lines fill the 10 ms frame): the exposure resolution.
+   - Exposure is no longer a physical limit on the lab path. The OV9281's
+     whole range up to the 10 ms frame time is reachable, so motion blur
+     and AE can be matched.
+   - Follow-up: wire exposure and ISO into the capture path's
+     `qualcomm_hidden` requests as profile-driven AE emulation (choose the
+     exposure and gain the Arducam's AE would, from the scene). The same
+     sensor feeds the ISP stream, so it applies to the encoded video. Not
+     yet checked on the encoded video itself.
+2. **3d live photometric pass**, generic and profile-driven (now with real
+   exposure control, step 1):
+   - linearize with the reported 256-point tone curve;
+   - mono weights in linear light;
+   - vignetting;
+   - PSF blur, plus counter-blur for the phone's sharpening;
+   - AE emulation by digital gain to `aeTarget`;
+   - gamma, sharpening, 8-bit.
+
+   The GPU cost is well under 1 ms. The offline tool is the reference
+   implementation.
+3. **Golden-image test for T1 on the shaders.** Push a synthetic source
+   (the existing test pattern plus a grey ramp) through the GPU stage, read
+   the output back, and compare it with the Python reference within ±1 DN.
+   This proves the shaders implement the model, with no camera in the loop.
+4. **Camera-in-the-loop T1 checks**, each producing an evidence line:
+   - checkerboard video → OpenCV calibration of the emulated output, which
+     must recover fx ≈ 914, cx, cy, k1 ≈ −0.10 within tolerance;
+   - a flat field (a white screen) → output vignetting ratio about 0.60;
+   - a step chart or exposure ramp → output tone curve equal to the
+     profile's gamma.
+
+   These need OpenCV and numpy on the PC (not installed).
+5. **Phone noise curve from RAW** (a static scene, 50 RAW10 frames per ISO
+   step, per-pixel temporal variance against mean), so the live and
+   offline paths add only the noise the phone does not already have.
+   Measure the ISP output's residual noise the same way.
+6. **Output fidelity option:** a high-bitrate or lossless-ish H.264, or a
+   Y8 frame dump, so the encoder's artifacts are not mistaken for the
+   camera's. MJPEG q85 can be produced offline from Y8.
+7. **T2 sensitivity sweep (3g):** record the profile's uncertain
+   parameters across their ranges and run an in-repo AprilTag/ORB stand-in
+   until the downstream teams run their own pipelines. This ranks what to
+   calibrate first.
+8. **State the limits in the UI (3e; part of the coming UI overhaul):**
+   uncalibrated, NIR, rolling shutter, exposure, corner coverage.
+9. **Strategic alternative to steps 2 and 5:** RAW-sourced live emulation
+   (checkpoint item B3). RAW10 already streams at exactly 100 FPS beside the
+   encoder. Unpacking it on the GPU (15.7 MB per frame, 1.57 GB/s upload)
+   bypasses the ISP's tone curve, denoising and sharpening entirely, which
+   the ISP path can only approximate. A one-day spike decides it.
+
+Then T3 needs the B0332 and the downstream teams; see "Needs the user".
+
+**Broadening toward datasheet-driven custom cameras** (the user's next goal
+once the OV9281 is decent) reuses steps 2–4 directly:
+- every new 3d stage is a profile parameter;
+- the golden test and the T1 checks are profile-agnostic;
+- the profile model already carries basis and confidence per value.
+
+What broadening adds:
+- a datasheet → profile interpreter (FOV from focal length and sensor size,
+  pixel pitch → noise scale, dB figures → full well and read noise, frame
+  rate and readout → shutter);
+- profiles for other sensors;
+- a profile editor in the new UI.
+
 ### Zoom below 1x (2026-11-17)
 
 - Only logical camera 0 goes below 1x: `zoomRatioRange=[0.67, 20.0]`. It
@@ -955,6 +1100,17 @@ the routes listed.
   (geometry plus encoder pass) is 0.39 ms of GPU time, but CPU-side frame
   time averages about 2 ms. A 480 output would need the preview skipped and
   the passes fused when the photometric pass does nothing.
+- **P7: RAW12 (set aside by the user, 2026-11-18).**
+  - Plan: reverse-engineer the Oplus camera stack for it, later. That
+    reverses the earlier "no extracting the stock app" stance, by the user's
+    choice.
+  - Facts to weigh first:
+    - every camera reports white level 1023, so a 10-bit readout;
+    - RAW12 at the binned size was refused (X1);
+    - RAW_PRIVATE turned out to be RAW10.
+  - RAW12 adds information only if the sensor has a 12-bit mode (often a
+    still or HDR mode). Look for such a mode in the sensor-mode table before
+    investing.
 - **P6: Arbitrary frame-rate capture.** For later; the backend, profile, and
   catalog refactors were designed to allow it.
 
