@@ -37,7 +37,7 @@ import java.util.concurrent.Executors
 internal data class RawProbeRequest(
     val cameraId: String,
     val seconds: Int,
-    /** `ImageFormat.RAW_SENSOR` (16-bit, statistics) or `RAW10` (packed, cadence only). */
+    /** `RAW_SENSOR` (16-bit), `RAW10`, `RAW12` (packed) or `RAW_PRIVATE` (opaque); see [RawFormats]. */
     val format: Int,
     /** Session type for `SessionConfiguration`: 0 regular, 1 high speed, >= 0x8000 vendor. */
     val sessionType: Int,
@@ -69,11 +69,27 @@ internal data class RawProbeRequest(
     /** Fixed high-speed rate; null = the private size's fastest advertised fixed range. */
     val fps: Int? = null,
     /**
-     * Records this many consecutive RAW frames (0 = off) to
-     * `files/raw/seq_<time>/` with a header and per-frame metadata CSV.
-     * Only the newest sequence is kept, to bound storage.
+     * Records RAW frames (0 = off) to `files/raw/seq_<time>/`; see
+     * [RawSequenceRecorder]. Stream mode: the first N arrivals. Ring mode:
+     * the last N frames before the probe ends. Only the newest sequence is
+     * kept, and N is cut to the free space (minus a reserve) on the phone.
      */
-    val recordFrames: Int = 0
+    val recordFrames: Int = 0,
+    /** Stream mode: copy buffers between the camera and the disk writer. */
+    val recordBuffers: Int = 16,
+    val recordRing: Boolean = false,
+    /**
+     * RAW size to configure instead of the largest advertised one. With the
+     * lab hooks (forced or configure-only) it may be unadvertised, e.g. the
+     * vendor-listed 8192x6144, or RAW12 at the binned size.
+     */
+    val forcedSize: CaptureResolution? = null,
+    /**
+     * Asks for the lens shading map in results and saves the first one as
+     * `lens_shading.csv` (with the sequence when recording): RAW carries the
+     * phone's uncorrected vignetting, which offline emulation divides out.
+     */
+    val shadingMap: Boolean = false
 )
 
 /** Lab-only framework access for the RAW probe (objective P1). Null in Play. */
@@ -127,6 +143,8 @@ internal class RawProbe(
      * settings, and post-validation request rewrite. Null = fixed ranges.
      */
     private val backend: CaptureBackend? = null,
+    /** Device state (thermal, battery, radios) appended to the evidence line. */
+    private val deviceState: () -> String = { "" },
     private val onFinished: (String) -> Unit
 ) {
     private companion object {
@@ -184,23 +202,41 @@ internal class RawProbe(
     private var firstResultLine: String? = null
     private var finished = false
 
-    private fun formatName(format: Int) = when (format) {
-        ImageFormat.RAW_SENSOR -> "RAW_SENSOR"
-        ImageFormat.RAW10 -> "RAW10"
-        ImageFormat.RAW12 -> "RAW12"
-        else -> "0x${Integer.toHexString(format)}"
-    }
+    private fun formatName(format: Int) = RawFormats.name(format)
+
+    /** Planned frame time: the backend plan's rate, else the requested one. */
+    private val expectedFrameNs: Long?
+        get() = (plan?.effectiveFps ?: request.fps?.toDouble())?.takeIf { it > 0 }?.let { (1e9 / it).toLong() }
+
+    private var rawSize: Size? = null
 
     @SuppressLint("MissingPermission") // The activity only starts the probe with permission.
     fun start() {
         handler.post {
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            val size = map?.getOutputSizes(request.format)?.maxByOrNull { it.width.toLong() * it.height }
+            val advertised = runCatching { map?.getOutputSizes(request.format) }.getOrNull().orEmpty()
+            val forced = request.forcedSize?.let { Size(it.width, it.height) }
+            val labPath = labHooks != null && (request.forceHighSpeed || request.configureOnly)
+            val size = when {
+                forced != null && (forced in advertised || labPath) -> forced
+                forced != null -> {
+                    finish("${formatName(request.format)} ${forced.width}x${forced.height} is not advertised; " +
+                            "unadvertised sizes need the lab forced or configure-only path")
+                    return@post
+                }
+                else -> advertised.maxByOrNull { it.width.toLong() * it.height }
+            }
             if (size == null) {
-                finish("camera ${request.cameraId} offers no ${formatName(request.format)} output")
+                finish(
+                    "camera ${request.cameraId} offers no ${formatName(request.format)} output " +
+                            "(raw_size WxH tries an unadvertised one on the lab forced path)"
+                )
                 return@post
             }
-            val minDuration = map.getOutputMinFrameDuration(request.format, size)
+            rawSize = size
+            // Unadvertised format/size pairs have no published minimum; assume 30 FPS.
+            val minDuration = runCatching { map?.getOutputMinFrameDuration(request.format, size) }
+                .getOrNull()?.takeIf { it > 0 } ?: 33_333_333L
             Log.i(
                 TAG,
                 "> RAW kind=start camera=${request.cameraId} format=${formatName(request.format)} " +
@@ -209,7 +245,9 @@ internal class RawProbe(
                         "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${describe(it.second)}" }}] " +
                         "manual=${request.exposureNs != null} configureOnly=${request.configureOnly} " +
                         "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw} " +
-                        "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage}"
+                        "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage} " +
+                        "advertised=${size in advertised} record=${request.recordFrames}" +
+                        (if (request.recordFrames > 0) "/${if (request.recordRing) "ring" else "stream"}" else "")
             )
             val activeBackend = backend
             val private = request.privateSize
@@ -238,17 +276,21 @@ internal class RawProbe(
                 recorder = RawSequenceRecorder(
                     outputDir,
                     request.recordFrames,
-                    "camera=${request.cameraId}\nformat=${formatName(request.format)}\n" +
-                            "width=${size.width}\nheight=${size.height}\n" +
-                            "cfaArrangement=${characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)}\n" +
-                            "whiteLevel=${characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)}\n" +
-                            "blackLevelPattern=${characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)}\n" +
-                            "backend=${backend?.id ?: "none"}\nrequestedFps=${request.fps ?: "auto"}\n" +
-                            "plan=${plan?.detail ?: "none"}\n"
-                )
+                    RawSequenceHeader.describe(characteristics, request, size, backend?.id, plan),
+                    RawFormats.frameBytesBound(request.format, size.width, size.height),
+                    request.recordBuffers,
+                    request.recordRing,
+                    expectedFrameNs
+                ).also { active ->
+                    Log.i(
+                        TAG,
+                        "> RAW kind=record-start dir=${active.dir.path} limit=${active.limit} " +
+                                "buffers=${active.buffers} requested=${request.recordFrames}"
+                    )
+                }
             }
-            // Recording holds images while they are written; give it slack.
-            val maxImages = if (recorder != null) 12 else 8
+            // The recorder copies and releases at once; statistics use a copy too.
+            val maxImages = 8
             reader = ImageReader.newInstance(size.width, size.height, request.format, maxImages).apply {
                 setOnImageAvailableListener({ onImage(it) }, handler)
             }
@@ -315,6 +357,9 @@ internal class RawProbe(
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, planned ?: targetRange(minDuration))
             }
             plan?.let { backend?.applyRequestSettings(this, characteristics, it) }
+            if (request.shadingMap) {
+                set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+            }
             vendorSettings.forEach { (key, value) -> set(key, value) }
         }
 
@@ -447,12 +492,8 @@ internal class RawProbe(
                 }
                 lastTimestamp = timestamp
                 frames++
-                recorder?.onResult(
-                    timestamp,
-                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                    result.get(CaptureResult.SENSOR_SENSITIVITY),
-                    result.get(CaptureResult.SENSOR_FRAME_DURATION)
-                )
+                recorder?.onResult(timestamp, frameMetadata(result))
+                if (request.shadingMap && shadingPath == null) saveShadingMap(result)
                 results[timestamp] = result
                 results.keys.removeIf { it < timestamp - 1_000_000_000L }
                 if (firstResultLine == null) firstResultLine = describeResult(result)
@@ -485,6 +526,42 @@ internal class RawProbe(
         handler.postDelayed({ finish(null) }, request.seconds * 1000L)
     }
 
+    private var shadingPath: String? = null
+
+    /** `row,column,r,geven,godd,b` gains of the first result's lens shading map. */
+    private fun saveShadingMap(result: TotalCaptureResult) {
+        val map = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP) ?: return
+        runCatching {
+            val file = File(recorder?.dir ?: outputDir.apply { mkdirs() }, "lens_shading.csv")
+            file.printWriter().use { out ->
+                out.println("row,column,r,geven,godd,b")
+                for (row in 0 until map.rowCount) {
+                    for (column in 0 until map.columnCount) {
+                        val gains = (0..3).joinToString(",") { channel ->
+                            "%.5f".format(map.getGainFactor(channel, column, row))
+                        }
+                        out.println("$row,$column,$gains")
+                    }
+                }
+            }
+            shadingPath = "${file.path} (${map.columnCount}x${map.rowCount})"
+            Log.i(TAG, "> RAW kind=shading saved=$shadingPath")
+        }.onFailure { error -> Log.w(TAG, "> RAW shading map write failed: ${error.message}") }
+    }
+
+    private fun frameMetadata(result: TotalCaptureResult): RawFrameMetadata {
+        val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+        return RawFrameMetadata(
+            exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+            iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+            frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+            rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+            dynamicBlackLevel = result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL),
+            wbGains = gains?.let { floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue) },
+            focusDistanceDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+        )
+    }
+
     private fun describeResult(result: TotalCaptureResult): String {
         val vendor = VENDOR_RESULT_KEYS.mapNotNull { name ->
             runCatching { result.get(CaptureResult.Key(name, ByteArray::class.java)) }
@@ -496,22 +573,26 @@ internal class RawProbe(
                 "blackLevel=${result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.contentToString()}, " +
                 "whiteLevel=${result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)}, " +
                 "rawBinning=${result.get(CaptureResult.SENSOR_RAW_BINNING_FACTOR_USED)}, " +
+                "rollingShutterSkewNs=${result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)}, " +
                 "vendorResults=[${vendor.joinToString(",")}]"
     }
 
     private fun onImage(source: ImageReader) {
         recorder?.let { active ->
-            // Every frame, in order; the writer closes recorded images.
-            val image = try {
-                source.acquireNextImage()
-            } catch (error: IllegalStateException) {
-                active.acquireFailures++
-                null
-            } ?: return
-            if (finished) return image.close()
-            countImage(image.timestamp)
-            if (!active.offer(image)) image.close()
-            return
+            // Every frame, in order: copied into the recorder's pool and released.
+            while (true) {
+                val image = try {
+                    source.acquireNextImage()
+                } catch (error: IllegalStateException) {
+                    active.acquireFailures++
+                    null
+                } ?: return
+                image.use { frame ->
+                    if (finished) return
+                    countImage(frame.timestamp)
+                    active.offer(frame)
+                }
+            }
         }
         val image = source.acquireLatestImage() ?: return
         image.use { frame ->
@@ -521,9 +602,7 @@ internal class RawProbe(
             val elapsedS = (System.nanoTime() - startNs) / 1e9
             val due = statsTaken < STATS_SAMPLES &&
                     elapsedS >= (statsTaken + 1) * request.seconds / (STATS_SAMPLES + 1.0)
-            if (due && layout != null &&
-                (frame.format == ImageFormat.RAW_SENSOR || frame.format == ImageFormat.RAW10)
-            ) {
+            if (due && layout != null && RawFormats.bitsPerPixel(frame.format) > 0 && frame.planes.isNotEmpty()) {
                 statsTaken++
                 val sample = statsTaken
                 val plane = frame.planes[0]
@@ -566,6 +645,9 @@ internal class RawProbe(
         val white = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023
         if (shape.format == ImageFormat.RAW10) {
             return RawStats.computeRaw10(data, shape.width, shape.height, shape.rowStride, requireNotNull(layout), white)
+        }
+        if (shape.format == ImageFormat.RAW12) {
+            return RawStats.computeRaw12(data, shape.width, shape.height, shape.rowStride, requireNotNull(layout), white)
         }
         return RawStats.compute(
             data.asShortBuffer(),
@@ -610,16 +692,17 @@ internal class RawProbe(
                     "bufferLost=$bufferLost encodedFrames=$encodedFrames privateImages=$privateImages imageFps=${"%.3f".format(imageFps())} " +
                     "imageDeltaNs=[${if (images > 1) minImageDelta else 0},$maxImageDelta] " +
                     "firstResult{${firstResultLine ?: "none"}} " +
-                    "stats{${lastStats?.compact() ?: "none"}} dng=${dngPath ?: "none"}"
+                    "stats{${lastStats?.compact() ?: "none"}} dng=${dngPath ?: "none"} " +
+                    "shading=${if (request.shadingMap) shadingPath ?: "not-delivered" else "off"}"
         }
         if (summary == null) {
             if (error != null) Log.e(TAG, line) else Log.i(TAG, line)
         }
-        recorder?.let { active ->
-            Log.i(TAG, "> RAW kind=record ${active.finish()}")
-        }
+        // Stop the camera first: a ring recording writes for a few seconds.
         runCatching { session?.close() }
         runCatching { camera?.close() }
+        val recordSummary = recorder?.finish()?.also { Log.i(TAG, "> RAW kind=record $it") }
+        if (summary == null) logEvidence(error, fps, recordSummary)
         runCatching { reader?.close() }
         runCatching { privateReader?.close() }
         runCatching { privateCodec?.stop() }
@@ -628,6 +711,37 @@ internal class RawProbe(
         thread.quitSafely()
         onFinished(
             summary ?: if (error != null) "RAW probe failed: $error" else "RAW probe: ${"%.1f".format(fps)} FPS"
+        )
+    }
+
+    /**
+     * One `QUAL kind=raw` line per run, like the video modes' evidence:
+     * the mode, the measured cadence against the plan, losses, the
+     * recording's outcome, and the device state. Verdict `clean` needs no
+     * failures, no lost buffers, no sensor interval over 1.5x the planned
+     * frame time, and (when recording) no dropped frames.
+     */
+    private fun logEvidence(error: String?, fps: Double, recordSummary: String?) {
+        val size = rawSize
+        val expected = expectedFrameNs
+        val dropped = recorder?.droppedFrames ?: 0
+        val cadenceClean = expected == null || frames < 2 || maxDelta * 2 <= expected * 3
+        val verdict = when {
+            error != null -> "failed"
+            frames == 0 -> "no-frames"
+            failures == 0 && bufferLost == 0 && dropped == 0 && cadenceClean -> "clean"
+            else -> "lossy"
+        }
+        Log.i(
+            TAG,
+            "> QUAL kind=raw, mode=${formatName(request.format)} ${size?.width}x${size?.height}" +
+                    "@${request.fps ?: "auto"} cam=${request.cameraId} " +
+                    "path=${if (request.forceHighSpeed) "forced-hs" else "session-0x${Integer.toHexString(request.sessionType)}"} " +
+                    "backend=${backend?.id ?: "none"}, fps=${"%.3f".format(fps)}, expectedFrameNs=${expected ?: "n/a"}, " +
+                    "deltaNs=[${if (frames > 1) minDelta else 0},$maxDelta], frames=$frames, images=$images, " +
+                    "failures=$failures, bufferLost=$bufferLost, recordDropped=$dropped, " +
+                    "record{${recordSummary ?: "off"}}, verdict=$verdict${error?.let { ", reason=$it" } ?: ""}" +
+                    deviceState().let { if (it.isEmpty()) "" else ", $it" }
         )
     }
 

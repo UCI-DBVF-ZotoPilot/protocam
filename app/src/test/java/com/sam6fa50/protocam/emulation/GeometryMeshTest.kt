@@ -65,6 +65,11 @@ class GeometryMeshTest {
         assertEquals(0.5 - (640.0 / target.fx) * phone.fx / 1280, left, 1e-9)
         assertTrue(left > 0.0)
 
+        // A half-size output scales both principal coordinates.
+        val half = CameraModel.target(EmulationProfiles.OV9281_B0332, 640, 360)
+        assertEquals(320.0, half.cx, 0.0)
+        assertEquals(196.0, half.cy, 0.0)
+
         // Barrel distortion pushes the corners past the phone's view.
         val (cornerX, cornerY) = GeometryMesh.sourcePoint(target, phone, 0.0, 0.0)
         assertTrue(cornerX < 0.0 || cornerY < 0.0)

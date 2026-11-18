@@ -85,35 +85,46 @@ internal data class LaunchRequest(
         const val EXTRA_RAW_PRIVATE_USAGE = "raw_private_usage"
         const val EXTRA_RAW_FPS = "raw_fps"
         const val EXTRA_RAW_RECORD_FRAMES = "raw_record_frames"
+        const val EXTRA_RAW_RECORD_BUFFERS = "raw_record_buffers"
+        const val EXTRA_RAW_RECORD_RING = "raw_record_ring"
+        const val EXTRA_RAW_SIZE = "raw_size"
+        const val EXTRA_RAW_SHADING_MAP = "raw_shading_map"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
+
+        /** Storage is checked again on the phone; this only bounds a typo. */
+        const val MAX_RAW_RECORD_FRAMES = 12_000
+
+        /** `WxH` (case-insensitive), both positive; otherwise null. */
+        fun parseSize(text: String?): CaptureResolution? {
+            val parts = text?.lowercase()?.split('x')?.mapNotNull { it.trim().toIntOrNull() } ?: return null
+            return if (parts.size == 2 && parts.all { it > 0 }) CaptureResolution(parts[0], parts[1]) else null
+        }
 
         private fun rawProbe(intent: Intent): RawProbeRequest? {
             if (!intent.getBooleanExtra(EXTRA_RAW_PROBE, false)) return null
             return RawProbeRequest(
                 cameraId = intent.getStringExtra(EXTRA_RAW_CAMERA) ?: intent.getStringExtra(EXTRA_CAMERA_ID) ?: "2",
                 seconds = intent.getIntExtra(EXTRA_RAW_SECONDS, 6).coerceIn(1, 120),
-                format = if (intent.getStringExtra(EXTRA_RAW_FORMAT).equals("raw10", ignoreCase = true)) {
-                    ImageFormat.RAW10
-                } else {
-                    ImageFormat.RAW_SENSOR
-                },
+                // Unknown names fall back to RAW_SENSOR; the probe logs the format it used.
+                format = RawFormats.parse(intent.getStringExtra(EXTRA_RAW_FORMAT)) ?: ImageFormat.RAW_SENSOR,
                 sessionType = intent.getIntExtra(EXTRA_RAW_SESSION_TYPE, 0).coerceAtLeast(0),
                 exposureNs = intent.getLongExtra(EXTRA_RAW_EXPOSURE_NS, 0L).takeIf { it > 0L },
                 iso = intent.getIntExtra(EXTRA_RAW_ISO, 0).takeIf { it > 0 },
                 vendorSpec = intent.getStringExtra(EXTRA_RAW_VENDOR)?.takeIf { it.isNotBlank() },
                 saveDng = intent.getBooleanExtra(EXTRA_RAW_DNG, true),
                 configureOnly = intent.getBooleanExtra(EXTRA_RAW_CONFIGURE_ONLY, false),
-                privateSize = intent.getStringExtra(EXTRA_RAW_PRIVATE_SIZE)?.let { text ->
-                    val parts = text.lowercase().split('x').mapNotNull { it.trim().toIntOrNull() }
-                    if (parts.size == 2 && parts.all { it > 0 }) CaptureResolution(parts[0], parts[1]) else null
-                },
+                privateSize = parseSize(intent.getStringExtra(EXTRA_RAW_PRIVATE_SIZE)),
                 omitRaw = intent.getBooleanExtra(EXTRA_RAW_OMIT, false),
                 forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false),
                 privateEncoder = intent.getBooleanExtra(EXTRA_RAW_PRIVATE_ENCODER, false),
                 privateUsage = intent.getStringExtra(EXTRA_RAW_PRIVATE_USAGE)?.lowercase() ?: "video",
                 fps = intent.getIntExtra(EXTRA_RAW_FPS, 0).takeIf { it > 0 },
-                recordFrames = intent.getIntExtra(EXTRA_RAW_RECORD_FRAMES, 0).coerceIn(0, 600)
+                recordFrames = intent.getIntExtra(EXTRA_RAW_RECORD_FRAMES, 0).coerceIn(0, MAX_RAW_RECORD_FRAMES),
+                recordBuffers = intent.getIntExtra(EXTRA_RAW_RECORD_BUFFERS, 16).coerceIn(2, 96),
+                recordRing = intent.getBooleanExtra(EXTRA_RAW_RECORD_RING, false),
+                forcedSize = parseSize(intent.getStringExtra(EXTRA_RAW_SIZE)),
+                shadingMap = intent.getBooleanExtra(EXTRA_RAW_SHADING_MAP, false)
             )
         }
 

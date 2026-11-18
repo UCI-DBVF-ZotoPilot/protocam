@@ -78,7 +78,7 @@ $header = @(
 ($header + $lines) | Set-Content -Encoding utf8 $logPath
 
 Write-Output ($header -join "`n")
-$interesting = $lines | Select-String -Pattern 'QUAL kind=(result|end)|MP4 |Photo saved|geometry|Mode failed|Capture failed|Qualification |FATAL|AndroidRuntime|Preview transform|texture matrix|Falling back|not responding|timestamp gap|PTS gap|GPU input gap|Encoder negotiated|Recording saved|Mode catalog ready|Release order'
+$interesting = $lines | Select-String -Pattern 'QUAL kind=(result|end|raw)|RAW kind=(start|plan|burst|result|failed|record|record-start|configure|forced-session)|MP4 |Photo saved|geometry|Mode failed|Capture failed|Qualification |FATAL|AndroidRuntime|Preview transform|texture matrix|Falling back|not responding|timestamp gap|PTS gap|GPU input gap|Encoder negotiated|Recording saved|Mode catalog ready|Release order'
 $gapLines = @($interesting | Where-Object { $_ -match 'timestamp gap|PTS gap|GPU input gap' })
 $other = @($interesting | Where-Object { $_ -notmatch 'timestamp gap|PTS gap|GPU input gap' })
 $other | ForEach-Object { ($_.ToString() -replace '^\S+\s+\S+\s+\d+\s+\d+\s+\w\s+', '') }

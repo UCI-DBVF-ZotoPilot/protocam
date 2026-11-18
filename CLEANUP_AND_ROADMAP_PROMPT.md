@@ -722,24 +722,136 @@ the routes listed.
       statistics and DNG.
     - `RawSequenceRecorder.kt`: writer thread, header and CSV, newest
       sequence only.
-    - `Raw10.kt`: unpack and pack, tested.
-    - `RawStats.kt`: one sampler core for RAW_SENSOR and RAW10.
+    - `Raw10.kt`, `Raw12.kt` (with `RawFormats`): unpack and pack, tested.
+    - `RawStats.kt`: one sampler core for RAW_SENSOR, RAW10 and RAW12.
+    - `RawSequence.kt` (pure, tested): per-frame metadata, cadence and gap
+      analysis, storage and pool limits. `RawSequenceHeader.kt`: the header.
     - Lab: `ConfigureOnlyProbe.kt` (`configureStreamsChecked`, session
       wrapping, `mSurfaceSet` target add), with `ExactRangeMutation` used
       via `QualcommCaptureBackend.finalizeGeneratedRequests`.
 
+  - **RAW10 pipeline hardened (2026-11-18; code done and unit-tested, not yet
+    run on the phone).**
+
+    Recorder (`RawSequenceRecorder`):
+    - Every image is copied into a preallocated direct buffer and released
+      at once, so storage can no longer starve the camera. Before, recorded
+      images stayed open until written.
+    - Stream mode keeps the first N arrivals. If the disk falls behind and
+      no buffer is free, the frame is dropped and listed in `drops.csv` with
+      its reason; the stream keeps its rate. `raw_record_buffers` sets the
+      pool (default 16, about 255 MB for RAW10).
+    - Ring mode (`--ez raw_record_ring true`) keeps the newest N frames in
+      memory and writes them when the probe ends ("save the last N"). The
+      window is gap-free whatever the disk speed. N is capped by a 1.2 GB
+      native-memory budget: 75 RAW10 frames, 0.75 s at 100 FPS.
+    - N is cut to the phone's free space minus a 2 GB reserve (the
+      `raw_record_frames` cap went from 600 to 12,000).
+    - `frames.csv` adds per-frame rolling-shutter skew, dynamic black level,
+      WB gains and focus distance.
+    - `header.txt` adds what offline work needs without the phone: physical
+      size, arrays, focal length, aperture, lens intrinsics and distortion,
+      colour transforms, forward and calibration matrices, illuminants,
+      exposure and ISO ranges, and the recorder's own settings.
+    - `summary.txt` holds the summary and the cadence (gaps, missing frames).
+
+    Probe:
+    - One `QUAL kind=raw` evidence line per run: mode, cadence against the
+      plan, failures, lost buffers, recorder drops, the recording summary,
+      the device state, and a verdict (`clean`, `lossy`, `failed`,
+      `no-frames`). `run-capture.ps1` now prints it and the `RAW` lines.
+    - `--ez raw_shading_map true` asks for the lens shading map and saves the
+      first one as `lens_shading.csv`. RAW carries the phone's uncorrected
+      vignetting.
+    - The camera stops before a ring is written.
+
+    Offline P3 emulator, `tools/raw-emulate.py` (with the shared reader
+    `tools/rawseq.py`), turns a sequence into an OV9281-style Y4M mono video
+    at the recorded rate:
+    - mono in 2x2 quad space (2048x1536 from 4096x3072, no demosaic, no
+      white balance);
+    - the app's `CameraModel.target` geometry against the phone lens
+      (intrinsics and distortion from the header, else a pinhole);
+    - phone shading divided out when recorded, then OV9281 vignetting, PSF,
+      AE (locked, tracking, or fixed);
+    - optional Poisson–Gaussian noise with seeded PRNU/DSNU;
+    - 10-bit quantization, gamma, sharpening.
+
+    `emulate.txt` records every value used. The self-test passes without
+    numpy. `EmulationProfileSyncTest` keeps the script's profile copy equal
+    to `EmulationProfiles.OV9281_B0332`.
+
+    Bug found and fixed on the way: `CameraModel.target` scaled the principal
+    x with the output width but left y absolute. Any output height other
+    than the profile's 720 (640x360, say) got the wrong vertical centre. Both
+    are now scaled; there's a test.
+
+    Known gaps:
+    - `--noise` adds the OV9281's full noise on top of the phone's own; a
+      "top-up" needs the phone's photon-transfer curve (checkpoint item C3).
+    - Rolling shutter is not corrected (the skew is recorded).
+    - PSF is uniform (`psfSigmaCorner` unused).
+    - The pure-Python path takes about a minute per full frame; numpy makes
+      it seconds (not installed on this PC, so the numpy branch is untested).
+
+    Device test plan (needs consent; lab build, airplane mode, camera 2,
+    BASE as above):
+
+    | Run | Extras after BASE | Checks |
+    | --- | --- | --- |
+    | B1 sustained stream | `--es raw_format raw10 --ei raw_seconds 5 --ei raw_record_frames 300` | 300 arrivals, drops vs 1,573 MB/s, `QUAL kind=raw` verdict |
+    | B2 ring | `--es raw_format raw10 --ei raw_seconds 6 --ei raw_record_frames 75 --ez raw_record_ring true` | 75 consecutive frames, 0 gaps, write time |
+    | B3 shading map | B2 plus `--ez raw_shading_map true` | `lens_shading.csv` delivered in a high-speed session; FPS unchanged |
+    | X1 RAW12 configure | `--ez raw_probe true --ez raw_configure_only true --es raw_format raw12 --es raw_size 4096x3072 --es raw_camera 2` | Does the HAL accept an unadvertised RAW12 stream? |
+    | X2 full-res configure | same with `--es raw_format raw10 --es raw_size 8192x6144` | Does it accept the vendor-listed unbinned size? |
+    | X3 RAW_PRIVATE at 100 | BASE `--es raw_format raw_private --ei raw_seconds 4` | Cadence; whether the images expose planes |
+
+    Then offline: copy one B2 sequence to the PC (a deliberate step: it is
+    footage) and run `python tools/raw-emulate.py SEQ_DIR`.
+
+  - **RAWXY: what XY means, and what this phone offers (2026-11-18).**
+    - **XY is the number of bits stored per pixel.**
+      - RAW10 packs 10-bit samples, 4 pixels in 5 bytes.
+      - RAW12 packs 12-bit samples, 2 pixels in 3 bytes.
+      - RAW_SENSOR (often called RAW16) puts each sample in a 16-bit word.
+      - RAW_PRIVATE is the vendor's own layout.
+      - Depth cameras add RAW_DEPTH and RAW_DEPTH10.
+      - The same naming comes from MIPI CSI-2, the sensor-to-SoC link, whose
+        data types are RAW6/7/8/10/12/14/16/20.
+    - The container is not the sensor's precision. That is
+      `SENSOR_INFO_WHITE_LEVEL`: 1023 on every camera here, so a 10-bit ADC.
+      RAW10 and RAW_SENSOR carry the same 10-bit values. RAW10 is 15.7 MB
+      a frame against 25.2 MB for 16-bit, which is why RAW10 holds 100.000
+      FPS and 16-bit only 98.8.
+    - Advertised on all five cameras: RAW_SENSOR, RAW10 and RAW_PRIVATE, at
+      full binned size only (4096x3072; 3280x2464 on the front camera).
+      **No RAW12, no RAW14, no other sizes.**
+    - Vendor hints, not yet explored:
+      - `com.oplus.custom.support.raw.size` lists 8192x6144, 8192x4608,
+        6144x6144 and 8192x3760. These are the unbinned (likely remosaiced
+        Quad-Bayer) RAW sizes the stock app uses for high-resolution
+        photos. Expect a low frame rate.
+      - Bit-depth tags exist: `bayer_exposure.bitDepth`, `BitSwitchMode`,
+        `BlackLevelOffsetBPPTag` and `LCRRawformat`.
+    - **For emulation, RAW10 is the right container.** The OV9281's own ADC
+      is 10-bit (RAW8/RAW10 over MIPI). RAW12 would only add information if
+      the sensor ran a 12-bit mode, and no advertised mode does. Forced
+      RAW12 at the binned size would most likely be the same 10 bits,
+      repacked.
+    - The unbinned 8192x6144 RAW is worth one configure test, but not for
+      speed. It samples the scene twice as finely, which helps PSF and MTF
+      measurement and geometry calibration (checkpoint items C2, C4).
+    - Built for testing: `--es raw_format raw12|raw_private|raw16`,
+      `--es raw_size WxH` (unadvertised sizes only on the lab forced or
+      configure-only path), RAW12 statistics, and RAW12 in both tools.
+
   - **Next P1 steps:**
-    1. Make RAW at 100/120 a first-class lab capture mode instead of a probe:
-       - a UI choice ("RAW10 sequence") next to the video modes;
-       - longer recordings (test 300+ frames for sustained throughput, and
-         a ring buffer for "save the last N seconds" if the disk cannot
-         keep up);
-       - the same evidence lines as video (`QUAL`-style), so the
-         qualification store records RAW modes.
-    2. P3: run recorded sequences through the emulation profile offline. An
-       on-PC RAW → OV9281 pipeline (black level, white balance → mono
-       weights, the 3c geometry mesh, gamma) reuses `GeometryMesh` and
-       `EmulationProfile` logic.
+    1. Run the device test plan above, then add a lab UI choice ("RAW10
+       sequence, 100 FPS") that launches the same path; record RAW evidence
+       in the qualification store.
+    2. P3 on real data: emulate a recorded sequence, compare against the
+       ISP-path emulation of the same scene, and use the offline tool as
+       the golden reference for 3d's shaders.
     3. Get past 120 (also P5): set the Oplus session keys
        (`com.oplus.camera.mode`, the package key) to the values the stock
        camera uses for slow motion. Find those values in the declared vendor
@@ -778,6 +890,9 @@ the routes listed.
 - **P3: RAW photography merged with the transform pipeline.** Real time is
   not required. Running RAW captures (bursts or sequences) through the same
   emulation profile offline or on-device strengthens the app's purpose.
+  **Offline path built (2026-11-18):** `tools/raw-emulate.py`, details under
+  P1. Waiting for a real sequence; on-device RAW-sourced emulation is
+  checkpoint item B3.
 - **P4: Emulated camera preview.** Met by 3b for everything the photometric
   pass does: the preview draws from the recorded output texture. Originally:
   the on-screen preview should show the
@@ -828,6 +943,73 @@ the routes listed.
   the passes fused when the photometric pass does nothing.
 - **P6: Arbitrary frame-rate capture.** For later; the backend, profile, and
   catalog refactors were designed to allow it.
+
+## Checkpoint after RAW (2026-11-18): what the visual data can be used for
+
+Everything still planned, grouped for the decision. Items are not ordered
+within groups.
+
+**A. Finish and prove the RAW path (P1):**
+- A1. Device test plan B1–B3, X1–X3 above.
+- A2. Lab UI mode "RAW10 sequence" and RAW entries in the qualification
+  store.
+- A3. Past 120 FPS: Oplus session keys (`com.oplus.camera.mode`, package
+  key), with values from declared tags and public documentation.
+- A4. The HFR pipeline's own RAW tap (`RawCb*`, `IdealRaw`,
+  `RAW_PRIVATE`), after reading the public CHI code (`EnableIdealRAW`
+  crashed the HAL).
+- A5. Smaller or cropped RAW (vendor crop and binning) for higher rates and
+  less bandwidth.
+- A6. Loose ends:
+  - 16-bit RAW at 120 fails after about 12 s;
+  - `mCurrentSession` stays unset;
+  - the `qualcomm_hfr_probe_fsm` 480 variant was never run;
+  - the Play catalog prefers camera 0, whose high-speed session hangs the
+    camera service.
+
+**B. Emulation quality (the main purpose):**
+- B1. P3 on real sequences, and the offline tool as the golden reference.
+- B2. 3d photometric pass on the GPU, matching the offline tool:
+  linearization from the reported tone curve, vignetting, PSF, gamma,
+  sharpening.
+- B3. RAW-sourced live emulation: unpack RAW10 in a shader (quad mono →
+  geometry → encoder) instead of starting from ISP output. RAW already
+  streams at exactly 100 FPS beside the encoder, so this removes tone-curve
+  guessing entirely. The cost to measure is a 15.7 MB upload per frame.
+- B4. Rolling → global shutter: the per-frame skew is now recorded; offline
+  correction first.
+- B5. 3e product surface: state coverage, the corner limit (barrel
+  distortion pushes the corners outside the phone's view; about 4% of
+  output pixels in the synthetic self-test) and the uncalibrated status in
+  the UI.
+
+**C. Measurement (turning visual data into numbers):**
+- C1. P2 NIR: record the IR remote and a white reference in RAW, per CFA
+  channel, on each camera. This decides an NIR-leak term in the mono
+  weights.
+- C2. Phone optics: PSF/MTF from a slanted edge, lens shading maps, and
+  distortion against the declared intrinsics. The 8192x6144 RAW helps if
+  X2 configures.
+- C3. Phone noise: photon-transfer curve from RAW (read noise, gain, PRNU),
+  so emulated noise is only the top-up beyond what the phone already adds.
+- C4. With a real Arducam B0332: calibrate the profile (v2, calibrated) and
+  run the downstream-task equivalence checks (AprilTag pose, feature
+  tracking, optical flow, detection).
+
+**D. Capability frontiers:**
+- D1. P5 480 FPS: the ForceSensorMode run, `UsecaseFPS`/`Batch`, CHI
+  use-case selection, the vendor operating mode. "Burst at 480" (groups of
+  4 frames 2.083 ms apart) already works for short events.
+- D2. P6 arbitrary frame rates.
+- D3. RAW from the other cameras (ultrawide 3, tele 4; BGGR), for other
+  fields of view.
+
+**E. Product and generality (end goal: emulate various cameras):**
+- E1. More emulation profiles beyond the OV9281, with the profile file
+  format documented. Both tools take any profile through `--profile`.
+- E2. The frame-rate table's selectable-mode icons (assessed earlier).
+- E3. Datasets: paired phone RAW, ISP output and emulated sequences, as
+  training or test data for downstream teams.
 
 Needs the user (outside the code):
 

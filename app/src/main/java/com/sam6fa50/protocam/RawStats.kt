@@ -82,6 +82,20 @@ internal data class RawStats(
             Raw10.sample(data, rowStride, x, y)
         }
 
+        /** Packed RAW12 rows [rowStride] bytes apart (see [Raw12]). */
+        fun computeRaw12(
+            data: java.nio.ByteBuffer,
+            width: Int,
+            height: Int,
+            rowStride: Int,
+            layout: IntArray,
+            whiteLevel: Int,
+            roiSize: Int = 512,
+            frameStep: Int = 2
+        ): RawStats = compute(width, height, layout, whiteLevel, roiSize, frameStep) { x, y ->
+            Raw12.sample(data, rowStride, x, y)
+        }
+
         private fun compute(
             width: Int,
             height: Int,

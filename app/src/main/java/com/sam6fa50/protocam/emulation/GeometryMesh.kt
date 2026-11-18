@@ -61,17 +61,20 @@ internal data class CameraModel(
         /**
          * The emulated camera from a profile. Square pixels (fy = fx from the
          * horizontal FOV); [Param.PRINCIPAL_Y] is in the full sensor array, so
-         * the 720-row crop shifts it by [Param.CROP_OFFSET_ROWS].
+         * the 720-row crop shifts it by [Param.CROP_OFFSET_ROWS]. Both principal
+         * coordinates are in profile-output pixels and scale with the output
+         * width (square pixels: one scale for both axes).
          */
         fun target(profile: EmulationProfile, width: Int, height: Int): CameraModel {
             val fx = width / 2.0 / tan(Math.toRadians(profile[Param.HORIZONTAL_FOV]) / 2.0)
+            val scale = width / profile[Param.OUTPUT_WIDTH]
             return CameraModel(
                 width = width,
                 height = height,
                 fx = fx,
                 fy = fx,
-                cx = profile[Param.PRINCIPAL_X] * width / profile[Param.OUTPUT_WIDTH],
-                cy = profile[Param.PRINCIPAL_Y] - profile[Param.CROP_OFFSET_ROWS],
+                cx = profile[Param.PRINCIPAL_X] * scale,
+                cy = (profile[Param.PRINCIPAL_Y] - profile[Param.CROP_OFFSET_ROWS]) * scale,
                 k1 = profile[Param.K1],
                 k2 = profile[Param.K2],
                 p1 = profile[Param.P1],

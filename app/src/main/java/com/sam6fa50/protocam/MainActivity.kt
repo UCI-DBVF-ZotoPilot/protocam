@@ -430,7 +430,8 @@ class MainActivity : ComponentActivity() {
             settings,
             File(filesDir, "raw"),
             CaptureBackendRegistry.labCameraHooks(),
-            probeBackend
+            probeBackend,
+            deviceState = { DeviceStateProbe.snapshot(this) }
         ) { summary ->
             runOnUiThread { if (!destroyed) setHeadline(summary) }
         }.start()
