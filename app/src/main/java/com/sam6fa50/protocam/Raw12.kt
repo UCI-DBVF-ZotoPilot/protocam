@@ -53,13 +53,7 @@ internal object RawFormats {
         else -> null
     }
 
-    fun name(format: Int): String = when (format) {
-        ImageFormat.RAW_SENSOR -> "RAW_SENSOR"
-        ImageFormat.RAW10 -> "RAW10"
-        ImageFormat.RAW12 -> "RAW12"
-        ImageFormat.RAW_PRIVATE -> "RAW_PRIVATE"
-        else -> "0x${Integer.toHexString(format)}"
-    }
+    fun name(format: Int): String = CameraValues.formatName(format)
 
     /** Bits per pixel in the container; 0 when the layout is opaque. */
     fun bitsPerPixel(format: Int): Int = when (format) {

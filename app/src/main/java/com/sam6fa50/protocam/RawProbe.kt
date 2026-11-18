@@ -247,7 +247,7 @@ internal class RawProbe(
                 "> RAW kind=start camera=${request.cameraId} format=${formatName(request.format)} " +
                         "size=${size.width}x${size.height} minFrameDurationNs=$minDuration " +
                         "sessionType=0x${Integer.toHexString(request.sessionType)} " +
-                        "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${describe(it.second)}" }}] " +
+                        "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${CameraValues.describe(it.second)}" }}] " +
                         "manual=${request.exposureNs != null} configureOnly=${request.configureOnly} " +
                         "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw} " +
                         "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage} " +
@@ -829,13 +829,5 @@ internal class RawProbe(
     private fun imageFps(): Double {
         val span = (lastImageTs - firstImageTs) / 1e9
         return if (images > 1 && span > 0) (images - 1) / span else 0.0
-    }
-
-    private fun describe(value: Any): String = when (value) {
-        is ByteArray -> value.contentToString()
-        is IntArray -> value.contentToString()
-        is LongArray -> value.contentToString()
-        is FloatArray -> value.contentToString()
-        else -> value.toString()
     }
 }

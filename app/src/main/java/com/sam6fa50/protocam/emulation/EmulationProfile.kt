@@ -194,7 +194,15 @@ internal object EmulationProfiles {
         val problems = mutableListOf<String>()
         val fromFile = fileText?.let { parseOverrides(it.lines(), "file", problems) }.orEmpty()
         val fromExtras = paramsText?.let { parseOverrides(it.split(','), "extras", problems) }.orEmpty()
-        return ProfileResolution(base.withOverrides(fromFile).withOverrides(fromExtras), problems)
+        val resolved = base.withOverrides(fromFile).withOverrides(fromExtras)
+        // The output is a crop of the sensor rows; the height's range ends at the sensor height.
+        val sensorRows = base.specs.getValue(Param.OUTPUT_HEIGHT).max
+        val bottom = resolved[Param.CROP_OFFSET_ROWS] + resolved[Param.OUTPUT_HEIGHT]
+        if (bottom > sensorRows) {
+            problems += "cropOffsetRows ${resolved[Param.CROP_OFFSET_ROWS]} + outputHeight " +
+                    "${resolved[Param.OUTPUT_HEIGHT]} runs past the sensor's $sensorRows rows"
+        }
+        return ProfileResolution(resolved, problems)
     }
 
     private fun parseOverrides(

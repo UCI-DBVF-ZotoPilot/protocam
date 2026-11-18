@@ -1,7 +1,5 @@
 package com.sam6fa50.protocam
 
-import android.graphics.ImageFormat
-import android.graphics.PixelFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.util.Log
@@ -105,7 +103,7 @@ internal object CapabilityProbe {
         map.outputFormats.sorted().forEach { format ->
             val sizes = (map.getOutputSizes(format)?.toList().orEmpty() +
                     map.getHighResolutionOutputSizes(format)?.toList().orEmpty()).distinct()
-            println("> CAPS camera=$id format=${formatName(format)} " +
+            println("> CAPS camera=$id format=${CameraValues.formatName(format)} " +
                     sizes.joinToString(" ") { size ->
                         val duration = runCatching {
                             map.getOutputMinFrameDuration(format, size)
@@ -136,7 +134,7 @@ internal object CapabilityProbe {
         println("> CAPS camera=$id vendorRequestKeys=" + requestKeys.filter(::isVendor).joinToString(","))
         println("> CAPS camera=$id vendorResultKeys=" + resultKeys.filter(::isVendor).joinToString(","))
         c.keys.filter { INTERESTING_KEY.containsMatchIn(it.name) }.forEach { key ->
-            val value = runCatching { describe(c.get(key)) }.getOrElse { "unreadable" }
+            val value = runCatching { CameraValues.describe(c.get(key)) }.getOrElse { "unreadable" }
             println("> CAPS camera=$id characteristic ${key.name}=$value")
         }
         // Vendor characteristics in full: hidden HFR/sensor-mode tables live here.
@@ -145,46 +143,12 @@ internal object CapabilityProbe {
         declared.sortedBy { it.name }.forEach { key ->
             val value = runCatching { c.get(key) }.getOrNull() ?: return@forEach
             present++
-            println("> CAPS camera=$id vendor ${key.name}=${runCatching { describe(value) }.getOrElse { "unreadable" }}")
+            println("> CAPS camera=$id vendor ${key.name}=${runCatching { CameraValues.describe(value) }.getOrElse { "unreadable" }}")
         }
         println("> CAPS camera=$id vendorCharacteristics present=$present of ${declared.size}")
     }
 
     private fun isVendor(name: String) = !name.startsWith("android.")
-
-    private fun describe(value: Any?): String {
-        val text = when (value) {
-            null -> "null"
-            is IntArray -> value.contentToString()
-            is LongArray -> value.contentToString()
-            is FloatArray -> value.contentToString()
-            is DoubleArray -> value.contentToString()
-            is ByteArray -> value.contentToString()
-            is BooleanArray -> value.contentToString()
-            is Array<*> -> value.contentDeepToString()
-            else -> value.toString()
-        }
-        return if (text.length > 4000) text.take(4000) + "…(${text.length} chars)" else text
-    }
-
-    private fun formatName(format: Int): String = when (format) {
-        ImageFormat.RAW_SENSOR -> "RAW_SENSOR"
-        ImageFormat.RAW_PRIVATE -> "RAW_PRIVATE"
-        ImageFormat.RAW10 -> "RAW10"
-        ImageFormat.RAW12 -> "RAW12"
-        ImageFormat.YUV_420_888 -> "YUV_420_888"
-        ImageFormat.PRIVATE -> "PRIVATE"
-        ImageFormat.JPEG -> "JPEG"
-        ImageFormat.JPEG_R -> "JPEG_R"
-        ImageFormat.HEIC -> "HEIC"
-        ImageFormat.Y8 -> "Y8"
-        ImageFormat.YCBCR_P010 -> "P010"
-        ImageFormat.DEPTH16 -> "DEPTH16"
-        ImageFormat.DEPTH_POINT_CLOUD -> "DEPTH_POINT_CLOUD"
-        ImageFormat.NV21 -> "NV21"
-        PixelFormat.RGBA_8888 -> "RGBA_8888"
-        else -> "0x${Integer.toHexString(format)}"
-    }
 
     private fun capabilityName(capability: Int): String = when (capability) {
         CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE -> "BACKWARD_COMPATIBLE"

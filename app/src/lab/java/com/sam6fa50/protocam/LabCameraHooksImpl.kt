@@ -12,32 +12,33 @@ import android.util.Log
 import android.view.Surface
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.lang.reflect.Constructor
+import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.Executor
 
 /**
- * Objective P1, lab only: asks the camera service and HAL directly whether
- * they accept a stream set, skipping the app-side surface checks in
- * `createCaptureSession` (which reject RAW in high-speed sessions before the
- * service is asked). Calls the framework's own `configureStreamsChecked`, so
- * the service and HAL validate exactly as for a real session. [configure]
- * alone streams nothing; the RAW probe's forced high-speed mode uses it to
- * add RAW to an open high-speed session, then [addTarget] to put RAW in the
- * framework-generated burst.
+ * Objective P1, lab only: the framework access behind the RAW probe.
+ * - [configure] asks the camera service and HAL directly whether they accept
+ *   a stream set, skipping the app-side surface checks in
+ *   `createCaptureSession` (which reject RAW in high-speed sessions before
+ *   the service is asked). It calls the framework's own
+ *   `configureStreamsChecked`, so the service and HAL validate exactly as
+ *   for a real session; alone it streams nothing (configure-only tests).
+ * - [createHighSpeedSession] configures RAW plus the high-speed outputs and
+ *   wraps the device in the framework's own high-speed session class.
+ * - [addTarget] puts RAW into the framework-generated burst.
  */
-internal object ConfigureOnlyProbe : LabCameraHooks {
-    private fun findMethod(type: Class<*>): Method? {
-        var current: Class<*>? = type
-        while (current != null) {
+internal object LabCameraHooksImpl : LabCameraHooks {
+    /** The type and its superclasses, most derived first. */
+    private fun hierarchy(type: Class<*>): Sequence<Class<*>> = generateSequence(type) { it.superclass }
+
+    private fun findMethod(type: Class<*>): Method? =
+        hierarchy(type).firstNotNullOfOrNull { current ->
             HiddenApiBypass.getDeclaredMethods(current)
                 .filterIsInstance<Method>()
                 .firstOrNull { it.name == "configureStreamsChecked" }
-                ?.let { return it }
-            current = current.superclass
         }
-        return null
-    }
 
     override fun configure(
         device: CameraDevice,
@@ -78,17 +79,10 @@ internal object ConfigureOnlyProbe : LabCameraHooks {
         }
     }
 
-    private fun field(owner: Any, name: String): java.lang.reflect.Field? {
-        var type: Class<*>? = owner.javaClass
-        while (type != null) {
-            HiddenApiBypass.getInstanceFields(type).firstOrNull { it.name == name }?.let {
-                it.isAccessible = true
-                return it
-            }
-            type = type.superclass
-        }
-        return null
-    }
+    private fun field(owner: Any, name: String): Field? =
+        hierarchy(owner.javaClass).firstNotNullOfOrNull { type ->
+            HiddenApiBypass.getInstanceFields(type).firstOrNull { it.name == name }
+        }?.apply { isAccessible = true }
 
     // Lab-only by design: the DEX audit keeps this class out of the Play artifact.
     @SuppressLint("PrivateApi")
@@ -130,7 +124,9 @@ internal object ConfigureOnlyProbe : LabCameraHooks {
             // The device tracks the inner session (the high-speed class wraps one);
             // it closes or replaces that on the next configure.
             // Best effort: on this build the field rejects both session objects.
-            // It only routes idle/close callbacks, so capture can proceed without it.
+            // It only routes idle/close callbacks, so capture can proceed without
+            // it; every forced run so far closed cleanly through the camera close
+            // (CODE_REVIEW P2-C7).
             runCatching {
                 val inner = field(session, "mSessionImpl")?.get(session) ?: session
                 field(device, "mCurrentSession")?.set(device, inner)

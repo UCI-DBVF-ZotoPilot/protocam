@@ -95,6 +95,7 @@ DEFAULT_PROFILE = {
 # END OV9281_B0332
 
 UNDISTORT_ITERATIONS = 20  # as CameraModel.undistort
+SENSOR_ROWS = 800  # the outputHeight range maximum in EmulationProfiles.OV9281_B0332
 
 
 # ----------------------------------------------------------------- profile
@@ -131,6 +132,10 @@ def load_profile(profile_file=None, settings=None):
             apply(f.read().splitlines(), "file")
     if settings:
         apply(settings.split(","), "set")
+    # As EmulationProfiles.resolve: the output is a crop of the sensor's 800 rows.
+    if values["cropOffsetRows"] + values["outputHeight"] > SENSOR_ROWS:
+        problems.append("cropOffsetRows %g + outputHeight %g runs past the sensor's %d rows" % (
+            values["cropOffsetRows"], values["outputHeight"], SENSOR_ROWS))
     return values, problems
 
 
@@ -573,6 +578,7 @@ def self_test():
     assert abs(x - 0.3) < 1e-9 and abs(y + 0.2) < 1e-9, (x, y)
     p, problems = load_profile(settings="outputHeight=800,cropOffsetRows=0,bogus=1,k1=x")
     assert p["outputHeight"] == 800 and len(problems) == 2, problems
+    assert any("past the sensor" in x for x in load_profile(settings="outputHeight=800")[1])
     flat = dict(p, cornerIllumination=1.0, psfSigmaCentre=0.0, sharpen=0.0, k1=0.0)
     with tempfile.TemporaryDirectory() as tmp:
         # A uniform grey scene with flat optics comes out uniform at the AE target.

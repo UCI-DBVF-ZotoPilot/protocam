@@ -60,6 +60,16 @@ class EmulationProfileTest {
     }
 
     @Test
+    fun cropPastTheSensorIsReported() {
+        // 800 rows with the default 8-row top crop would need 808 sensor rows.
+        val tall = EmulationProfiles.resolve("ov9281", null, "outputHeight=800")
+        assertEquals(1, tall.problems.size)
+        assertTrue(tall.problems.single().contains("past the sensor"))
+        assertTrue(EmulationProfiles.resolve("ov9281", null, "outputHeight=800,cropOffsetRows=0").problems.isEmpty())
+        assertTrue(EmulationProfiles.resolve("ov9281", null, null).problems.isEmpty())
+    }
+
+    @Test
     fun unknownProfileYieldsNoProfile() {
         val resolved = EmulationProfiles.resolve("nope", null, null)
         assertNull(resolved.profile)

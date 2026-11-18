@@ -37,7 +37,7 @@ $forbiddenInPlay = @(
     'QualcommHfrProbeBackend',
     'CustomHFRConfigurations',
     'ExactRangeMutation',
-    'ConfigureOnlyProbe',
+    'LabCameraHooksImpl',
     'configureStreamsChecked',
     'mSurfaceSet',
     'CameraConstrainedHighSpeedCaptureSessionImpl'

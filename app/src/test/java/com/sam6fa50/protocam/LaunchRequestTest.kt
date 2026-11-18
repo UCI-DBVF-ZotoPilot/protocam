@@ -101,4 +101,52 @@ class LaunchRequestTest {
         // high_speed_fps 0 is no longer a diagnostic; selection reports it as illegal.
         assertEquals(0, LaunchRequest.from(Intent().putExtra("high_speed_fps", 0)).mode.fps)
     }
+
+    @Test
+    fun parsesRawProbeExtrasWithClamps() {
+        assertNull(LaunchRequest.from(Intent()).rawProbe)
+        val probe = requireNotNull(
+            LaunchRequest.from(
+                Intent()
+                    .putExtra("raw_probe", true)
+                    .putExtra("raw_camera", "3")
+                    .putExtra("raw_format", "raw12")
+                    .putExtra("raw_seconds", 500)
+                    .putExtra("raw_record_frames", 99_999)
+                    .putExtra("raw_record_buffers", 1)
+                    .putExtra("raw_record_ring", true)
+                    .putExtra("raw_size", "8192x6144")
+                    .putExtra("raw_shading_map", true)
+                    .putExtra("raw_exposure_ns", 2_000_000L)
+                    .putExtra("raw_iso", 800)
+                    .putExtra("raw_fps", 100)
+                    .putExtra("raw_force_hs", true)
+            ).rawProbe
+        )
+        assertEquals("3", probe.cameraId)
+        assertEquals(android.graphics.ImageFormat.RAW12, probe.format)
+        assertEquals(120, probe.seconds)
+        assertEquals(LaunchRequest.MAX_RAW_RECORD_FRAMES, probe.recordFrames)
+        assertEquals(2, probe.recordBuffers)
+        assertTrue(probe.recordRing)
+        assertEquals(CaptureResolution(8192, 6144), probe.forcedSize)
+        assertTrue(probe.shadingMap)
+        assertEquals(2_000_000L, probe.exposureNs)
+        assertEquals(800, probe.iso)
+        assertEquals(100, probe.fps)
+        assertTrue(probe.forceHighSpeed)
+
+        // Defaults, and an unknown format name falling back to 16-bit RAW.
+        val plain = requireNotNull(
+            LaunchRequest.from(Intent().putExtra("raw_probe", true).putExtra("raw_format", "raw14")).rawProbe
+        )
+        assertEquals("2", plain.cameraId)
+        assertEquals(android.graphics.ImageFormat.RAW_SENSOR, plain.format)
+        assertEquals(0, plain.recordFrames)
+        assertEquals(16, plain.recordBuffers)
+        assertFalse(plain.recordRing)
+        assertNull(plain.forcedSize)
+        assertNull(plain.exposureNs)
+        assertNull(plain.fps)
+    }
 }

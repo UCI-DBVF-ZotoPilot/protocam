@@ -40,7 +40,7 @@ internal object CaptureBackendRegistry {
         RawVendorParameters.parse(spec)
 
     /** Lab-only framework access for the RAW probe. */
-    fun labCameraHooks(): LabCameraHooks = ConfigureOnlyProbe
+    fun labCameraHooks(): LabCameraHooks = LabCameraHooksImpl
 
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection {

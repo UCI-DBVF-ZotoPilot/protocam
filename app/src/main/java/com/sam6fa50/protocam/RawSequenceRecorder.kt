@@ -206,6 +206,14 @@ internal class RawSequenceRecorder(
         }
         writer.shutdown()
         val drained = writer.awaitTermination(120, TimeUnit.SECONDS)
+        if (!drained) {
+            // The buffers stay mapped below: a stuck writer may still be reading them.
+            Log.w(
+                "ProtoCam",
+                "> RAW record: writer still busy after 120 s (${written.get()} written of " +
+                        "${if (ring) ringFrames else arrivals - drops.size}); buffers left mapped"
+            )
+        }
         val kept = rows.sortedBy { it.index }
         File(dir, "frames.csv").printWriter().use { out ->
             out.println("index,timestampNs,rowStride,pixelStride,width,height,bytes,${RawFrameMetadata.CSV_HEADER}")

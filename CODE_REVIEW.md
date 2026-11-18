@@ -144,3 +144,109 @@ Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
 | `EncoderCapabilities` | Memoized, off the hot path. |
 | `QualcommCaptureBackend` hidden mutation | Project rule: stays as is, lab-only. |
 | `tools\*.ps1`, `gap-bursts.py`, `power-segments.py` | Small and in use; none depend on the A-list extras. |
+
+---
+
+# Pass 2: review, simplification and repair (2026-11-18)
+
+Scope: everything changed since Phase 1 (`3071884`..`HEAD`, about 6,300
+lines across 58 files): the RAW probe and recorder, the emulation profile and
+geometry, the two-pass GPU stage, the Compose UI, the lab probes and hooks,
+the capability dump, and the new Python tools. Unchanged Phase 1 files were
+re-skimmed for interactions only. Same risk levels and statuses as above.
+The UI (`ui/`) is reviewed only for what the coming overhaul must keep; its
+redesign is the overhaul's job.
+
+## Summary
+
+The new capability code works. Every device result in the roadmap came from
+it, and the gate is clean. Pass 1's problem has come back in a new form:
+experiments grew in place, and three classes now carry most of the excess.
+
+| Class | Lines | Problem |
+| --- | ---: | --- |
+| `RawProbe` | 841 | A real RAW capture path (plan, forced or public high speed, recorder, evidence) and one-off experiment switches in one class with about 30 mutable fields. It is the base of the RAW capture mode (checkpoint A2). |
+| `MainActivity` | 1,217 | Back up from Phase 2's goal of "glue only". Selection state, output and profile resolution, preview geometry, photo flow and automation share about 40 mutable fields. The coming UI overhaul needs the selection logic outside the activity. |
+| `GlTransformPipeline` | 1,129 | EGL lifecycle, both shaders, mesh upload, statistics, the asynchronous snapshot, the preview probe and GPU timers in one class. 3d adds photometric stages, and B3 may add a RAW input, so it needs seams first. |
+
+Smaller items:
+- **Dead experiment variants:** six of the eight HFR probe backends are
+  measured negative.
+- **Duplicated helpers:** value formatting, format names, backend selection.
+- **Unhandled probe lifecycle:** two correctness gaps in how the RAW probe
+  starts and stops.
+- **Docs:** `README.md` and `CODEX_HANDOFF.md` predate profiles and RAW.
+
+## P2-A. Decisions (lab capability removals)
+
+| ID | Location | Change | Risk | Status |
+| --- | --- | --- | --- | --- |
+| P2-A1 | `lab/QualcommHfrProbeBackend.kt`, `lab/CaptureBackendRegistry.kt:13-27` | Remove the six variants that measured negative: `_x2`, `_x4`, `_vd`, `_vd_x4`, `_fd`, `_fd_dyn` (roadmap P5 table). Keep the base probe (it yields "burst at 480") and `_fsm` (never run). `DurationControl` goes, about 70 lines in total. | real (removes documented lab variants) | decision |
+| P2-A2 | `RawProbe.kt` `RawProbeRequest.omitRaw`, `.privateUsage` | Remove the one-off configure-test controls: `omitRaw`, and the `video`/`none` values of `privateUsage`. Only `preview` is used by the working path. Keep `configureOnly` (it ran X0–X2) and `vendorSpec` (P1 step 4 still needs it). | real (removes documented probe options) | decision |
+
+## P2-S. Structural refactors (one at a time, device-verified)
+
+| ID | Location | Change | Risk | Verification | Status |
+| --- | --- | --- | --- | --- | --- |
+| P2-S1 | `RawProbe.kt` (whole file) | Split into: a `RawCapture` session (backend plan; forced, public or regular path; private outputs and encoder; recorder; per-frame metadata; `QUAL kind=raw`); the statistics and DNG sampler; and the lab-only configure-only diagnostic. Cadence tracking reuses one small tracker instead of 14 counters. This is the base for checkpoint A2 (RAW mode in the UI). | real | Rerun B1 (300 frames), B2 (ring), B3 (shading) and X0/X3 with identical evidence lines. | pending |
+| P2-S2 | `MainActivity.kt:535-760` (selection, outputs), `:583` (profile), `:940` (automation), `:1048-1180` (preview geometry) | Extract a pure `CaptureSelection` state holder (catalog, choice, output options, `resolveOutput`, `onSelect`); a `ProfileRepository` (built-in, file, extras); `PreviewGeometryController`; and the automation runner. The activity keeps lifecycle and wiring. The new UI binds to `CaptureSelection`, and a profile choice becomes a normal selector. | real | Unit tests for `CaptureSelection`; orientation matrix (24 runs); lab 100 FPS and Play default smoke. | pending |
+| P2-S3 | `gpu/GlTransformPipeline.kt` | Split into an EGL core, a geometry pass, a photometric pass, stats, snapshot reader and preview probe. Shader sources move to `gpu/Shaders.kt`. The photometric pass takes all its uniforms from `PhotometricSettings`, so 3d adds stages without touching EGL code. | real | 3b T1–T3 again (pattern probe, 20 s timing, profile) with the same GPU times ±10%. Adds the golden-image test (P2-T1). | pending |
+
+## P2-B. No-risk and low-risk changes
+
+| ID | Location | Change | Risk | Status |
+| --- | --- | --- | --- | --- |
+| P2-B1 | `lab/ConfigureOnlyProbe.kt` | Rename to `LabCameraHooksImpl`: it now also builds forced high-speed sessions. Merge the two class-hierarchy reflection walks (`findMethod`, `field`) into one helper. Update the DEX-audit marker list in the same change. | none | done (DEX-audit marker renamed with it) |
+| P2-B2 | `CapabilityProbe.kt:155` `describe`, `:170` `formatName`; `RawProbe.kt:834` `describe` | One shared camera-value formatter; format names come from `RawFormats.name`, extended with the non-RAW formats. | none (log text identical) | done (`CameraValues`; `RawFormats.name` delegates) |
+| P2-B3 | `RawProbe.kt:376-379` `targetRange` | Remove the `plan` branch: `buildRequest` already prefers the planned range, so it cannot be reached. | none | rejected: the branch is reachable. `createEncoder` calls `targetRange` after the plan exists, and it is the encoder rate there. |
+| P2-B4 | `lab/` and `play/` `CaptureBackendRegistry.select` | One `CaptureBackends.select(backends, manager, requestedId)` in `main`; the flavor registries pass their lists. Messages unchanged. | none | rejected: about 15 lines saved, but keeping Play's documented message (quoted in `EXPERIMENTS.md`) would need a message hook. Two small explicit flavor objects are clearer. |
+| P2-B5 | `RawProbe.kt:187-208` | The frame-cadence and image-cadence counters (first, last, min, max, ×2) become one `DeltaTracker` used twice; it is pure and tested. Folds into P2-S1 if that is taken. | none | pending |
+
+## P2-C. Correctness
+
+| ID | Location | Finding | Change | Risk | Status |
+| --- | --- | --- | --- | --- | --- |
+| P2-C1 | `MainActivity.kt:266` `onNewIntent` → `startDetection` → `startRawProbe` | A second `raw_probe` intent while one runs starts a second probe that opens the camera concurrently. | Keep the active probe; ignore (with a log line) or queue a new one until it finishes. | low (lab automation) | pending |
+| P2-C2 | `MainActivity.onDestroy`, `RawProbe` | The probe is never cancelled. After the activity dies it holds the camera until its timer fires (up to 120 s), so a relaunch's controller open conflicts. | `RawProbe.cancel()` from `onDestroy`, through the normal finish path (the recorder still writes its CSVs). | low | pending |
+| P2-C3 | `CaptureBackendRegistry` (Play), `ModeSelection` | **Known trap:** a fresh Play install prefers logical camera 0, whose high-speed session hangs the camera service for 1–2 minutes (roadmap "Zoom below 1x"). | Rank logical multi-cameras below physical ones for automatic high-speed selection. | real | pending; device check needs a fresh Play install (consent) |
+| P2-C4 | `ModeCatalog` / qualification | The advertised 240 FPS modes deliver 30 or 7.5 FPS on this phone, but are offered as normal choices until a run fails. | Store a failed observation automatically when the measured rate is far below the request (it already happens for some failures; check that 240 → 30 counts). Showing them as untested is the UI overhaul's job. | real | pending |
+| P2-C5 | `emulation/EmulationProfile.kt` | `outputHeight` 800 with the default `cropOffsetRows` 8 is accepted, but the crop then runs past the sensor (8 + 800 > 800). | Add a cross-parameter check to `resolve` (logged problem, never fatal), with a test. | none (logs) | done (`cropPastTheSensorIsReported`; mirrored in `raw-emulate.py`) |
+| P2-C6 | `RawSequenceRecorder.finish` | If the writer does not drain within 120 s, the shared memory stays mapped on purpose (a writer may still use it) but silently. | Log it, with the count of pending frames. | none (logs) | done |
+| P2-C7 | `lab/ConfigureOnlyProbe.kt:134` | `mCurrentSession` cannot be set, so the device does not route idle/close callbacks for forced sessions. Every run closed cleanly so far (the camera close covers it). | Keep it, and document it next to the hook. Revisit if a forced session ever fails to close. | — | kept |
+
+## P2-T. Test gaps
+
+| ID | Gap | Proposed test | Status |
+| --- | --- | --- | --- |
+| P2-T1 | No automated check of the shaders' output | Golden-image test: a synthetic source through the GPU stage, read back, compared with `tools/raw-emulate.py`'s math within ±1 DN (readiness step 3). Lands with P2-S3. | pending |
+| P2-T2 | Selection, output and profile resolution live in the activity, untested | Unit tests after P2-S2. | pending |
+| P2-T3 | Recorder pool, ring and drop policy is only device-tested | Extract the policy (which buffer, drop or evict) into a pure class with tests; the Android `Image` copy stays thin. | pending |
+| P2-T4 | New RAW launch extras only partly covered | `LaunchRequestTest` cases for the record, ring, size and shading extras and their clamps. | done (`parsesRawProbeExtrasWithClamps`) |
+| P2-T5 | numpy branch of the Python tools is untested (numpy not installed) | Self-tests already compare paths when numpy is present. Needs numpy on the PC (user's choice). | decision |
+
+## P2-D. Documentation
+
+| ID | Change | Status |
+| --- | --- | --- |
+| P2-D1 | `README.md` and `CODEX_HANDOFF.md`: add emulation profiles, the two-pass GPU stage, the RAW probe, recorder and launch extras, the Python tools, and the lab hooks, describing the code as it is after this pass. | pending |
+| P2-D2 | `CLEANUP_AND_ROADMAP_PROMPT.md` is over 1,000 lines mixing the brief, device results and the roadmap. Split it: `ROADMAP.md` (objectives, readiness, checkpoint, next steps) and device results appended to `EXPERIMENTS.md`, linked both ways. | pending |
+
+## P2-U. Kept for the UI overhaul (not changed in this pass)
+
+- A profile selector and a datasheet-driven profile editor (needs P2-S2).
+- A "RAW10 sequence" capture mode (needs P2-S1).
+- Showing physical limits and the uncalibrated status (3e).
+- Hiding or marking the 240 FPS modes on this device (with P2-C4).
+
+## Proposed order
+
+1. **Batch 1, no risk: done (2026-11-18).** P2-B1, B2, C5, C6 and T4 are
+   applied; B3 and B4 were rejected on a closer look. Gate: play 114 / lab
+   121 tests, lint 0, DEX audit PASS, both Python self-tests pass.
+2. **Decisions** P2-A1 and P2-A2 (the user's yes), then the gate.
+3. **Correctness** P2-C1 and P2-C2 (unit test plus one probe run each), then
+   P2-C3 and P2-C4 (device checks with consent).
+4. **Structural**, one at a time with device verification: P2-S2 (the UI
+   overhaul needs it), then P2-S3 with P2-T1 (3d needs it), then P2-S1 with
+   P2-T3 (the RAW mode needs it).
+5. **Docs** P2-D1 and P2-D2 last, so they describe the final code.

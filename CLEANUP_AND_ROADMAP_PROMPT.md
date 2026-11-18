@@ -871,7 +871,7 @@ the routes listed.
     - `RawStats.kt`: one sampler core for RAW_SENSOR, RAW10 and RAW12.
     - `RawSequence.kt` (pure, tested): per-frame metadata, cadence and gap
       analysis, storage and pool limits. `RawSequenceHeader.kt`: the header.
-    - Lab: `ConfigureOnlyProbe.kt` (`configureStreamsChecked`, session
+    - Lab: `LabCameraHooksImpl.kt`, formerly `ConfigureOnlyProbe.kt` (`configureStreamsChecked`, session
       wrapping, `mSurfaceSet` target add), with `ExactRangeMutation` used
       via `QualcommCaptureBackend.finalizeGeneratedRequests`.
 
