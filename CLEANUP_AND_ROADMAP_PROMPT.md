@@ -493,6 +493,12 @@ The public catalog already offers everything in the public high-speed table:
 - cameras 3 and 4: 120 and 240 FPS at 1920x1080, 1280x720, 720x480 and
   640x480.
 
+**Correction (2026-11-18):** the advertised **240 FPS modes do not work on
+this phone**. Through the app's normal public path they deliver 30 FPS
+(direct) or 7.5 FPS (GPU), so they should not be offered as working modes.
+They should be marked unqualified once a run fails, or hidden on this device
+until P5 finds the gate. See P1, "240 FPS is broken".
+
 The vendor tables add exactly one new selectable rate:
 - **480 FPS at 1280x720 and 1920x1080 on the main camera** (IDs 0 and 2).
 - It should appear in the lab catalog as an *experimental, unqualified* rate
@@ -529,7 +535,11 @@ The end goal is emulating various cameras. These are standing objectives,
 not abandoned ideas; do not mark any of them impossible without exhausting
 the routes listed.
 
-- **P1: RAW (or linear) data at high frame rates. Do not give up.**
+- **P1: RAW (or linear) data at high frame rates. Achieved at 120 FPS
+  (2026-11-18):** RAW10 at 4096x3072 streams at exactly 120.000 FPS in a
+  constrained high-speed session, sustained for 20 s with 0 failures (lab
+  forced path; details below). Next: wire it into a usable capture mode and
+  push past 120.
   Routes to investigate, all within legal bounds (public AOSP source,
   publicly released vendor code, our own device):
   - The high-speed RAW rejection (`SurfaceUtils.checkHighSpeedSurfaceFormat`)
@@ -598,25 +608,69 @@ the routes listed.
     | **S8: wrapped path with RAW_SENSOR + 1280x720** | **Every capture failed:** 56 failures and 112 lost buffers, 0 frames of either stream. |
     | S9: the same with RAW10 | Every capture failed: 88 failures and 176 lost buffers. |
 
-    **Reading:** the app-side check is the only *declared* barrier. The
-    HAL's high-speed configuration accepts a RAW stream, but its pipeline
-    produces nothing once RAW is in the requests. The likely cause is that
-    the HFR use case has no RAW output port. RAW in high speed therefore
-    needs the HAL's own RAW path, not a framework bypass alone.
+    The first reading of these runs ("the HFR pipeline has no RAW port") was
+    **wrong**. The 7.5/s control and the RAW failures above were all at
+    240 FPS, and **this phone's 240 FPS mode is broken for any app**: see the
+    next table.
+
+  - **Fixing the control, then RAW at 120 FPS** (2026-11-18; logs
+    `test-logs/3p_n*.log`, `test-logs/3p_s1[0-3]*.log`,
+    `test-logs/3p_main_public240*.log`):
+
+    | Run | Result |
+    | --- | --- |
+    | N1/N2: public path, video-usage reader or encoder only, 240 | 7.5 results/s. Same as the forced path, so the bypass was not the cause. |
+    | N5: public path, preview-usage reader + encoder, 240 | 30.5 FPS: groups of 4 frames 4.166 ms apart every 133 ms; 33.3 ms reported frame duration. |
+    | **Main app, public 240, 1280x720, camera 2 (direct)** | **30.49 FPS**, the same groups. No earlier log had ever run 240. |
+    | Main app, public 240, GPU path (one output, batch 8) | 7.5 FPS. |
+    | N6: public path, preview reader + encoder, **120** | **120.000 FPS**, 8.333 ms frame duration, 0 failures. |
+    | N7: forced path, same outputs, 120 | **120.000 FPS**, 0 failures. The forced path is sound. |
+    | S10: forced path + **RAW_SENSOR** 4096x3072, 120 | **RAW at 112 FPS mean**, minimum gap 8.333 ms. The gaps came from the probe's own synchronous statistics. 2 failures, 6 lost buffers. Plausible RAW values (black 64, scene 70–85 DN). |
+    | **S11: forced path + RAW10, 120, 6 s** | **120.000 FPS**, every gap 8.333 ms, 0 failures, 0 lost buffers. |
+    | S12: forced path + RAW_SENSOR, 120, 15 s | Ran about 12 s at speed, then fatal camera error 4. 16-bit RAW at 120 is about 3 GB/s. |
+    | **S13: forced path + RAW10, 120, 20 s** | **2,394 RAW frames at 120.000 FPS**, every gap 8.333 ms, 0 failures, 0 lost buffers. Thermal status 0, battery 30.5 °C. Preview and encoder ran alongside. |
+
+    **What works:** RAW10 at 4096x3072, 120 FPS, sustained, in a constrained
+    high-speed session, alongside a 1280x720 preview and encoder. It needs:
+    - RAW in the *first* configuration (lab `configureStreamsChecked`);
+    - the framework's high-speed session class wrapped around that
+      configuration;
+    - RAW added to the generated burst.
+
+    The forced path needs a preview-type (or video-usage) private output.
+    App result callbacks arrive once per 2-request batch; the RAW images
+    themselves arrive for every frame. The `mCurrentSession` link is still
+    unset (field type mismatch), so device idle and close callbacks do not
+    reach this session.
+
+    **240 FPS is broken on this phone for third-party apps.** The advertised
+    240 modes deliver 30 FPS groups, or 7.5 FPS with one output, through the
+    fully public path. The symptom matches the 480 probe: the sensor runs
+    fast inside each batch, but requests are paced at 30 per second. A
+    likely cause is that Oplus gates HFR above 120 FPS. The session keys
+    include `com.oplus.camera.mode` and `com.oplus.is.sdk.camera.package`,
+    which typically select the OEM camera app's slow-motion mode or
+    allow-list packages.
 
   - **Next P1 steps:**
-    1. Find out why the wrapped control path runs at 7.5 results/s. Compare
-       request metadata with a normal 240 FPS session, test with the
-       `mCurrentSession` link set some other way, and try the encoder-surface
-       consumer the capture controller uses. Then retry RAW on a path that
-       demonstrably runs at 240.
-    2. RAW from the HFR pipeline's own tap: the `RawCb*` / `IdealRaw`
+    1. Make RAW at 120 usable:
+       - a lab capture mode that writes RAW10 frames (or a ring buffer of
+         them) to app-private storage for P3 offline processing;
+       - per-frame metadata;
+       - the probe's statistics moved off the camera thread.
+    2. Get past 120 (also P5): set the Oplus session keys
+       (`com.oplus.camera.mode`, the package key) to the values the stock
+       camera uses for slow motion. Find those values in the declared vendor
+       tags and in publicly available Oplus/ColorOS documentation, not by
+       extracting the stock app. If 240 recovers, RAW at 240 follows on the
+       same forced path.
+    3. RAW from the HFR pipeline's own tap: the `RawCb*` / `IdealRaw`
        contract in publicly released CHI code, and `RAW_PRIVATE` as the
        stream format.
-    3. Smaller or cropped RAW in regular sessions. The sensor modes include
+    4. Smaller or cropped RAW in regular sessions. The sensor modes include
        4096x2304@60 and 2048x1152@240 readouts, but no RAW stream size other
        than 4096x3072 is advertised. Try vendor crop and binning controls.
-    4. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
+    5. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
        `IdealRaw`) contract before setting more values: `EnableIdealRAW`
        crashed the HAL.
 - **P2: NIR sensitivity of this phone's cameras.** **Some NIR response

@@ -17,6 +17,9 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -52,7 +55,16 @@ internal data class RawProbeRequest(
      * added (the service and HAL accept it; only the app-side check refuses),
      * and RAW is added to the framework-generated burst.
      */
-    val forceHighSpeed: Boolean = false
+    val forceHighSpeed: Boolean = false,
+    /** Adds a real AVC encoder input surface (output discarded), like the capture controller's. */
+    val privateEncoder: Boolean = false,
+    /**
+     * Usage of the PRIVATE ImageReader output: `video` (encoder-like),
+     * `preview` (GPU texture + composer, like a SurfaceTexture), or `none`.
+     */
+    val privateUsage: String = "video",
+    /** Fixed high-speed rate; null = the private size's fastest advertised fixed range. */
+    val fps: Int? = null
 )
 
 /** Lab-only framework access for the RAW probe (objective P1). Null in Play. */
@@ -125,7 +137,13 @@ internal class RawProbe(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var privateReader: ImageReader? = null
-    private var privateSurface: Surface? = null
+    private var privateCodec: MediaCodec? = null
+    private var encoderSurface: Surface? = null
+    private var privateImages = 0
+
+    /** Non-RAW outputs: the PRIVATE reader and/or the encoder. */
+    private val privateSurfaces: List<Surface>
+        get() = listOfNotNull(privateReader?.surface, encoderSurface)
     private var startNs = 0L
     private var firstTimestamp = -1L
     private var lastTimestamp = -1L
@@ -135,6 +153,7 @@ internal class RawProbe(
     private var maxDelta = 0L
     private var failures = 0
     private var bufferLost = 0
+    private var encodedFrames = 0
     private var firstImageTs = -1L
     private var lastImageTs = -1L
     private var minImageDelta = Long.MAX_VALUE
@@ -169,25 +188,39 @@ internal class RawProbe(
                         "sessionType=0x${Integer.toHexString(request.sessionType)} " +
                         "vendor=[${vendorSettings.joinToString(",") { "${it.first.name}=${describe(it.second)}" }}] " +
                         "manual=${request.exposureNs != null} configureOnly=${request.configureOnly} " +
-                        "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw}"
+                        "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw} " +
+                        "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage}"
             )
-            request.privateSize?.let { private ->
-                // Released at once: an unconsumed output would starve the camera of
-                // buffers. Video-encoder usage: high-speed configurations need a
-                // preview or video consumer.
-                privateReader = ImageReader.newInstance(
-                    private.width,
-                    private.height,
-                    ImageFormat.PRIVATE,
-                    4,
-                    HardwareBuffer.USAGE_VIDEO_ENCODE or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-                ).apply {
-                        setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, handler)
-                        privateSurface = surface
-                    }
-            }
             reader = ImageReader.newInstance(size.width, size.height, request.format, 4).apply {
                 setOnImageAvailableListener({ onImage(it) }, handler)
+            }
+            request.privateSize?.let { private ->
+                val usage = when (request.privateUsage) {
+                    "preview" -> HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_COMPOSER_OVERLAY
+                    "none" -> null
+                    else -> HardwareBuffer.USAGE_VIDEO_ENCODE or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+                }
+                // Released at once: an unconsumed output would starve the camera of
+                // buffers. High-speed configurations need a preview or video consumer.
+                if (usage != null) {
+                    privateReader = ImageReader.newInstance(
+                        private.width,
+                        private.height,
+                        ImageFormat.PRIVATE,
+                        4,
+                        usage
+                    ).apply {
+                        setOnImageAvailableListener({ source ->
+                            source.acquireLatestImage()?.use { privateImages++ }
+                        }, handler)
+                    }
+                }
+                if (request.privateEncoder) {
+                    privateCodec = createEncoder(private).also { codec ->
+                        encoderSurface = codec.createInputSurface()
+                        codec.start()
+                    }
+                }
             }
             manager.openCamera(request.cameraId, executor, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
@@ -224,6 +257,7 @@ internal class RawProbe(
     /** High-speed sessions need the private size's fastest fixed range; otherwise RAW's own rate. */
     private fun targetRange(minDuration: Long): Range<Int> {
         val private = request.privateSize
+        request.fps?.let { return Range(it, it) }
         if (request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED && private != null) {
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             runCatching { map?.getHighSpeedVideoFpsRangesFor(private.toSize()) }.getOrNull()
@@ -235,7 +269,7 @@ internal class RawProbe(
 
     private fun outputSurfaces(): List<Surface> = buildList {
         if (!request.omitRaw) add(requireNotNull(reader).surface)
-        privateSurface?.let(::add)
+        addAll(privateSurfaces)
     }
 
     private fun configure(device: CameraDevice, minDuration: Long) {
@@ -287,7 +321,8 @@ internal class RawProbe(
 
     private fun configureForcedHighSpeed(device: CameraDevice, minDuration: Long) {
         val hooks = labHooks ?: return finish("forced high speed needs the lab build")
-        val private = privateSurface ?: return finish("forced high speed needs raw_private_size")
+        val private = privateSurfaces.takeIf { it.isNotEmpty() }
+            ?: return finish("forced high speed needs raw_private_size")
         if (request.sessionType != SessionConfiguration.SESSION_HIGH_SPEED) {
             return finish("forced high speed needs raw_session_type 1")
         }
@@ -304,7 +339,7 @@ internal class RawProbe(
                     session = configured
                     val highSpeed = configured as? CameraConstrainedHighSpeedCaptureSession
                         ?: return finish("wrapped session is not high speed: ${configured.javaClass.name}")
-                    val base = buildRequest(device, minDuration).apply { addTarget(private) }.build()
+                    val base = buildRequest(device, minDuration).apply { private.forEach(::addTarget) }.build()
                     val burst = highSpeed.createHighSpeedRequestList(base)
                     if (!request.omitRaw) hooks.addTarget(burst, requireNotNull(reader).surface)
                     Log.i(
@@ -359,7 +394,18 @@ internal class RawProbe(
     private fun startStreaming(device: CameraDevice, configured: CameraCaptureSession, minDuration: Long) {
         val builder = buildRequest(device, minDuration).apply { outputSurfaces().forEach(::addTarget) }
         startNs = System.nanoTime()
-        configured.setRepeatingRequest(builder.build(), captureCallback, handler)
+        if (configured is CameraConstrainedHighSpeedCaptureSession) {
+            // The public high-speed path, for comparison with the forced one.
+            val burst = configured.createHighSpeedRequestList(builder.build())
+            Log.i(
+                TAG,
+                "> RAW kind=burst path=public size=${burst.size} " +
+                        "aeRange=${builder.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)}"
+            )
+            configured.setRepeatingBurst(burst, captureCallback, handler)
+        } else {
+            configured.setRepeatingRequest(builder.build(), captureCallback, handler)
+        }
         handler.postDelayed({ finish(null) }, request.seconds * 1000L)
     }
 
@@ -440,7 +486,7 @@ internal class RawProbe(
             "> RAW kind=result camera=${request.cameraId} format=${formatName(request.format)} " +
                     "frames=$frames images=$images elapsedS=${"%.2f".format(elapsedS)} fps=${"%.3f".format(fps)} " +
                     "deltaNs=[${if (frames > 1) minDelta else 0},$maxDelta] failures=$failures " +
-                    "bufferLost=$bufferLost imageFps=${"%.3f".format(imageFps())} " +
+                    "bufferLost=$bufferLost encodedFrames=$encodedFrames privateImages=$privateImages imageFps=${"%.3f".format(imageFps())} " +
                     "imageDeltaNs=[${if (images > 1) minImageDelta else 0},$maxImageDelta] " +
                     "firstResult{${firstResultLine ?: "none"}} " +
                     "stats{${lastStats?.compact() ?: "none"}} dng=${dngPath ?: "none"}"
@@ -452,10 +498,41 @@ internal class RawProbe(
         runCatching { camera?.close() }
         runCatching { reader?.close() }
         runCatching { privateReader?.close() }
+        runCatching { privateCodec?.stop() }
+        runCatching { privateCodec?.release() }
+        runCatching { encoderSurface?.release() }
         thread.quitSafely()
         onFinished(
             summary ?: if (error != null) "RAW probe failed: $error" else "RAW probe: ${"%.1f".format(fps)} FPS"
         )
+    }
+
+    /** AVC encoder configured like [VideoRecorder]; encoded output is discarded. */
+    private fun createEncoder(size: CaptureResolution): MediaCodec {
+        val fps = targetRange(1L).upper.coerceAtLeast(30)
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 20_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps, 120))
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+        }
+        return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            setCallback(object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+                override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                    encodedFrames++
+                    codec.releaseOutputBuffer(index, false)
+                }
+                override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
+                    Log.w(TAG, "> RAW probe encoder error: ${error.diagnosticInfo}")
+                }
+                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
+            }, handler)
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
     }
 
     private fun imageFps(): Double {

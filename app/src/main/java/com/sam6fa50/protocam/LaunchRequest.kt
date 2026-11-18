@@ -81,6 +81,9 @@ internal data class LaunchRequest(
         const val EXTRA_RAW_PRIVATE_SIZE = "raw_private_size"
         const val EXTRA_RAW_OMIT = "raw_omit"
         const val EXTRA_RAW_FORCE_HIGH_SPEED = "raw_force_hs"
+        const val EXTRA_RAW_PRIVATE_ENCODER = "raw_private_encoder"
+        const val EXTRA_RAW_PRIVATE_USAGE = "raw_private_usage"
+        const val EXTRA_RAW_FPS = "raw_fps"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
 
@@ -105,7 +108,10 @@ internal data class LaunchRequest(
                     if (parts.size == 2 && parts.all { it > 0 }) CaptureResolution(parts[0], parts[1]) else null
                 },
                 omitRaw = intent.getBooleanExtra(EXTRA_RAW_OMIT, false),
-                forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false)
+                forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false),
+                privateEncoder = intent.getBooleanExtra(EXTRA_RAW_PRIVATE_ENCODER, false),
+                privateUsage = intent.getStringExtra(EXTRA_RAW_PRIVATE_USAGE)?.lowercase() ?: "video",
+                fps = intent.getIntExtra(EXTRA_RAW_FPS, 0).takeIf { it > 0 }
             )
         }
 
