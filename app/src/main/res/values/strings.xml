@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">ProtoCam</string>
+    <string name="camera_preview">Camera preview</string>
+    <string name="camera_starting">Starting camera…</string>
+    <string name="camera_ready">Ready</string>
+    <string name="camera">Camera</string>
+    <string name="frame_rate">Frame rate</string>
+    <string name="source_resolution">Camera source resolution</string>
+    <string name="output_resolution">Encoded output resolution</string>
+    <string name="photo">Photo</string>
+    <string name="record">Record</string>
+    <string name="stop">Stop</string>
+    <string name="detecting_modes">Detecting camera modes…</string>
+    <string name="observations_cleared">Mode observations cleared; rescanning</string>
+</resources>

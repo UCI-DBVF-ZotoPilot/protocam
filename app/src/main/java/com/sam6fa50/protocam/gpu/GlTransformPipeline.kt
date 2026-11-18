@@ -1,0 +1,896 @@
+package com.sam6fa50.protocam.gpu
+
+import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLES30
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import com.sam6fa50.protocam.Affine2
+import com.sam6fa50.protocam.CadenceMeter
+import com.sam6fa50.protocam.CaptureResolution
+import com.sam6fa50.protocam.FrameEffect
+import com.sam6fa50.protocam.GeometryProbe
+import com.sam6fa50.protocam.OutputSpec
+import com.sam6fa50.protocam.OutputTransforms
+import com.sam6fa50.protocam.SurfaceTextureMatrix
+import com.sam6fa50.protocam.TextureOrientation
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Timestamp-preserving GPU transform between a legal Camera2 source and an
+ * independently sized encoder surface.
+ *
+ * ```
+ * camera -> SurfaceTexture (source size) -> crop/scale/rotate/mirror/effect
+ *        -> encoder EGL surface (output size, eglPresentationTimeANDROID = sensor timestamp)
+ *        -> preview EGL surface (throttled)
+ * ```
+ *
+ * Only public EGL/GLES/SurfaceTexture APIs are used. The fragment stage is
+ * the insertion point for later emulation and ML preprocessing passes.
+ *
+ * The camera connects to a SurfaceTexture in asynchronous mode: if this
+ * thread falls behind, the camera never blocks; frames are replaced in the
+ * one-slot queue. Backlog therefore shows up as missing input timestamps,
+ * which [stats] reports as dropped frames.
+ */
+internal class GlTransformPipeline(
+    private val source: CaptureResolution,
+    private val output: OutputSpec,
+    encoderSurface: Surface,
+    private val fps: Int,
+    effectiveFps: Double,
+    private val listener: Listener
+) {
+    interface Listener {
+        fun onPipelineError(message: String, error: Throwable?)
+    }
+
+    data class Stats(
+        val input: CadenceMeter.Summary,
+        val framesRendered: Long,
+        val meanFrameMs: Double,
+        val maxFrameMs: Double,
+        val overrunFrames: Long,
+        val meanGpuFinishMs: Double,
+        val maxGpuFinishMs: Double,
+        val meanLatencyMs: Double,
+        val maxLatencyMs: Double,
+        val previewFrames: Long
+    ) {
+        fun compact(): String =
+            "gpuFrames=$framesRendered, gpuInputMissing=${input.missingSlots}, " +
+                    "gpuInputFps=${"%.3f".format(input.meanFps)}, " +
+                    "frameMs(mean/max)=${"%.2f".format(meanFrameMs)}/${"%.2f".format(maxFrameMs)}, " +
+                    "overruns=$overrunFrames, " +
+                    "gpuFinishMs(mean/max)=${"%.2f".format(meanGpuFinishMs)}/" +
+                    "${"%.2f".format(maxGpuFinishMs)}, " +
+                    "sensorToGpuMs(mean/max)=${"%.2f".format(meanLatencyMs)}/" +
+                    "${"%.2f".format(maxLatencyMs)}, previewFrames=$previewFrames"
+    }
+
+    companion object {
+        private const val TAG = "ProtoCam"
+        private const val EGL_RECORDABLE_ANDROID = 0x3142
+        private const val GPU_FINISH_SAMPLE_INTERVAL = 128
+        private const val PREVIEW_MAX_FPS = 30
+        private const val PREVIEW_PROBE_SETTLE_FRAMES = 40
+
+        private const val VERTEX_SHADER = """
+            attribute vec2 aPos;
+            uniform mat3 uOutFromTarget;
+            uniform mat3 uImgFromOut;
+            uniform float uFlipY;
+            varying vec2 vOut;
+            varying vec2 vImg;
+            void main() {
+                vec3 o = uOutFromTarget * vec3(aPos, 1.0);
+                vOut = o.xy;
+                vImg = (uImgFromOut * vec3(o.xy, 1.0)).xy;
+                gl_Position = vec4(aPos.x * 2.0 - 1.0, (1.0 - aPos.y * 2.0) * uFlipY, 0.0, 1.0);
+            }
+        """
+
+        private const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision highp float;
+            varying vec2 vOut;
+            varying vec2 vImg;
+            uniform samplerExternalOES uTex;
+            uniform vec4 uCrop;
+            uniform vec2 uSrcSize;
+            uniform float uPattern;
+            uniform float uMono;
+
+            // Generated in source-pixel space so any non-uniform scale in the
+            // transform chain turns the disc into a measurable ellipse.
+            vec3 pattern(vec2 px) {
+                float h = uSrcSize.y;
+                vec2 d = px - uSrcSize * 0.5;
+                vec3 col = vec3(0.12);
+                vec2 g = mod(px, 80.0);
+                if (g.x < 2.0 || g.y < 2.0) col = vec3(0.45);
+                float r = length(d);
+                if (abs(r - 0.40 * h) < 0.01 * h) col = vec3(1.0, 0.0, 1.0);
+                if (r < 0.20 * h) col = vec3(1.0, 1.0, 0.0);
+                if (abs(d.x) < 0.02 * h && d.y < 0.0 && d.y > -0.18 * h) col = vec3(1.0, 0.0, 0.0);
+                if (abs(d.y) < 0.02 * h && d.x > 0.0 && d.x < 0.18 * h) col = vec3(0.0, 0.0, 1.0);
+                float m = 0.08 * h;
+                if (px.x < m && px.y < m) col = vec3(1.0, 0.0, 0.0);
+                if (px.x > uSrcSize.x - m && px.y < m) col = vec3(0.0, 1.0, 0.0);
+                if (px.x < m && px.y > h - m) col = vec3(0.0, 0.0, 1.0);
+                if (px.x > uSrcSize.x - m && px.y > h - m) col = vec3(1.0);
+                return col;
+            }
+
+            void main() {
+                if (vOut.x < 0.0 || vOut.x > 1.0 || vOut.y < 0.0 || vOut.y > 1.0 ||
+                    vImg.x < 0.0 || vImg.x > 1.0 || vImg.y < 0.0 || vImg.y > 1.0) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+                vec3 color;
+                if (uPattern > 0.5) {
+                    color = pattern(vImg * uSrcSize);
+                } else {
+                    color = texture2D(uTex, uCrop.xy + vImg * uCrop.zw).rgb;
+                }
+                if (uMono > 0.5) {
+                    color = vec3(dot(color, vec3(0.2126, 0.7152, 0.0722)));
+                }
+                gl_FragColor = vec4(color, 1.0);
+            }
+        """
+    }
+
+    private val thread = HandlerThread("ProtoCam-GL", Process.THREAD_PRIORITY_URGENT_DISPLAY)
+    private val handler: Handler
+    private val expectedPeriodNs = 1e9 / effectiveFps
+    private val outputWidth = output.resolution.width
+    private val outputHeight = output.resolution.height
+
+    /** Camera-facing surface at the legal source size. Valid until [release]. */
+    val inputSurface: Surface
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglConfig: EGLConfig? = null
+    private var encoderEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var previewEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var program = 0
+    private var textureId = 0
+    private var inputTexture: SurfaceTexture? = null
+    private var createdInputSurface: Surface? = null
+    private lateinit var quad: FloatBuffer
+
+    private var aPos = 0
+    private var uOutFromTarget = 0
+    private var uImgFromOut = 0
+    private var uFlipY = 0
+    private var uCrop = 0
+    private var uSrcSize = 0
+    private var uPattern = 0
+    private var uMono = 0
+    private var uTex = 0
+
+    private val stMatrix = FloatArray(16)
+    private val lastStMatrix = FloatArray(16)
+    private var textureOrientation = TextureOrientation.IDENTITY
+    private val imgFromOut: FloatArray = OutputTransforms.imageFromTarget(
+        source.width,
+        source.height,
+        outputWidth,
+        outputHeight,
+        output.transformSpec
+    ).toMat3()
+    private val identityMat3 = Affine2.IDENTITY.toMat3()
+
+    private var previewWidth = 0
+    private var previewHeight = 0
+    private var previewOutFromTarget = identityMat3
+    private val previewInterval = maxOf(1, (fps + PREVIEW_MAX_FPS - 1) / PREVIEW_MAX_FPS)
+
+    private val inputMeter = CadenceMeter(
+        expectedPeriodNs = expectedPeriodNs,
+        windowIntervals = fps,
+        onGap = { gap ->
+            Log.w(
+                TAG,
+                "> GPU input timestamp gap (a sensor skip, or a frame replaced before " +
+                        "the GPU consumed it): frame=${gap.sampleIndex}, " +
+                        "delta=${gap.deltaNs} ns, inferredMissing=${gap.missingSlots}"
+            )
+        }
+    )
+    private val statsLock = Any()
+    private var framesRendered = 0L
+    private var previewFrames = 0L
+    private var frameNsSum = 0L
+    private var frameNsMax = 0L
+    private var overrunFrames = 0L
+    private var finishNsSum = 0L
+    private var finishNsMax = 0L
+    private var finishSamples = 0L
+    private var latencyNsSum = 0L
+    private var latencyNsMax = 0L
+    private var latencySamples = 0L
+
+    // Asynchronous snapshot (FBO + pixel-pack buffer + fence) so a photo does
+    // not stall the encode path with a synchronous glReadPixels.
+    private var snapshotCallback: ((Bitmap?) -> Unit)? = null
+    private var snapshotFbo = 0
+    private var snapshotTexture = 0
+    private var snapshotPbo = 0
+    private var snapshotSync = 0L
+    private var snapshotFramesWaited = 0
+    private var snapshotCopyInFlight = false
+    private var glReleased = false
+
+    private var previewProbeCountdown = 0
+    private var previewProbeExpectedRotation = 0
+
+    @Volatile
+    private var released = false
+    private var errorReported = false
+
+    init {
+        thread.start()
+        handler = Handler(thread.looper)
+        val ready = CountDownLatch(1)
+        var failure: Throwable? = null
+        handler.post {
+            try {
+                initializeGl(encoderSurface)
+            } catch (error: Throwable) {
+                failure = error
+            } finally {
+                ready.countDown()
+            }
+        }
+        if (!ready.await(5, TimeUnit.SECONDS)) {
+            thread.quitSafely()
+            throw IllegalStateException("GPU pipeline initialization timed out")
+        }
+        failure?.let { error ->
+            handler.post { releaseGl() }
+            thread.quitSafely()
+            throw IllegalStateException("GPU pipeline initialization failed", error)
+        }
+        inputSurface = requireNotNull(createdInputSurface)
+        Log.d(
+            TAG,
+            "> GPU transform pipeline ready: source=${source.tag}, " +
+                    "output=${output.resolution.tag}, rotation=${output.rotationDegrees}, " +
+                    "mirror=${output.mirror}, scale=${output.scaleMode}, " +
+                    "effect=${output.effect}, testPattern=${output.testPattern}"
+        )
+    }
+
+    /**
+     * Attaches (or with null, detaches) the on-screen preview target. Blocks
+     * briefly so the EGL surface is gone before the caller lets the
+     * SurfaceTexture be destroyed.
+     *
+     * [outFromTarget] maps normalized view positions to normalized output
+     * image positions (rotation for the display plus a uniform fit).
+     */
+    fun setPreviewTarget(
+        texture: SurfaceTexture?,
+        width: Int,
+        height: Int,
+        outFromTarget: Affine2
+    ) {
+        if (released) return
+        val done = CountDownLatch(1)
+        handler.post {
+            try {
+                destroyPreviewSurface()
+                if (texture != null && width > 0 && height > 0) {
+                    previewEgl = EGL14.eglCreateWindowSurface(
+                        eglDisplay,
+                        eglConfig,
+                        texture,
+                        intArrayOf(EGL14.EGL_NONE),
+                        0
+                    )
+                    if (previewEgl == EGL14.EGL_NO_SURFACE) {
+                        Log.w(TAG, "> GPU preview surface unavailable: ${eglError()}")
+                    } else {
+                        EGL14.eglMakeCurrent(eglDisplay, previewEgl, previewEgl, eglContext)
+                        // Never let preview vsync throttle the encode path.
+                        EGL14.eglSwapInterval(eglDisplay, 0)
+                        EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)
+                    }
+                    previewWidth = width
+                    previewHeight = height
+                    previewOutFromTarget = outFromTarget.toMat3()
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "> GPU preview target change failed", error)
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await(1, TimeUnit.SECONDS)
+    }
+
+    /**
+     * Test-pattern runs only: after a short settle, renders the preview pass
+     * off-screen and logs whether the on-screen geometry is upright and
+     * round. This validates the preview mapping from numbers alone, so no
+     * screen capture (which could expose notifications) is ever needed.
+     */
+    fun requestPreviewProbe(expectedRotation: Int) {
+        if (released || !output.testPattern) return
+        handler.post {
+            previewProbeExpectedRotation = expectedRotation
+            previewProbeCountdown = PREVIEW_PROBE_SETTLE_FRAMES
+        }
+    }
+
+    /** Updates only the view-to-output mapping (display rotation or resize). */
+    fun setPreviewTransform(outFromTarget: Affine2) {
+        if (released) return
+        handler.post { previewOutFromTarget = outFromTarget.toMat3() }
+    }
+
+    /**
+     * Captures the next output frame without rotating or stalling the
+     * encoder. The callback runs on a worker (or the GL thread on failure)
+     * with a bitmap the receiver owns, or null on failure.
+     */
+    fun requestSnapshot(callback: (Bitmap?) -> Unit) {
+        if (released) {
+            callback(null)
+            return
+        }
+        handler.post {
+            if (snapshotCallback != null || snapshotCopyInFlight) {
+                callback(null)
+            } else {
+                snapshotCallback = callback
+                snapshotFramesWaited = -1
+            }
+        }
+    }
+
+    fun stats(): Stats = synchronized(statsLock) {
+        Stats(
+            input = inputMeter.summary(),
+            framesRendered = framesRendered,
+            meanFrameMs = if (framesRendered > 0) frameNsSum / 1e6 / framesRendered else 0.0,
+            maxFrameMs = frameNsMax / 1e6,
+            overrunFrames = overrunFrames,
+            meanGpuFinishMs = if (finishSamples > 0) finishNsSum / 1e6 / finishSamples else 0.0,
+            maxGpuFinishMs = finishNsMax / 1e6,
+            meanLatencyMs = if (latencySamples > 0) latencyNsSum / 1e6 / latencySamples else 0.0,
+            maxLatencyMs = latencyNsMax / 1e6,
+            previewFrames = previewFrames
+        )
+    }
+
+    /** Stops rendering and frees all EGL state. Call after the camera has closed. */
+    fun release() {
+        if (released) return
+        released = true
+        val done = CountDownLatch(1)
+        handler.post {
+            try {
+                releaseGl()
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await(2, TimeUnit.SECONDS)
+        thread.quitSafely()
+    }
+
+    private fun initializeGl(encoderSurface: Surface) {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(eglDisplay != EGL14.EGL_NO_DISPLAY) { "No EGL display" }
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize failed" }
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        check(
+            EGL14.eglChooseConfig(
+                eglDisplay,
+                intArrayOf(
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                    EGL_RECORDABLE_ANDROID, 1,
+                    EGL14.EGL_NONE
+                ),
+                0,
+                configs,
+                0,
+                1,
+                count,
+                0
+            ) && count[0] > 0
+        ) { "No recordable ES3 EGL config: ${eglError()}" }
+        eglConfig = configs[0]
+        eglContext = EGL14.eglCreateContext(
+            eglDisplay,
+            eglConfig,
+            EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE),
+            0
+        )
+        check(eglContext != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed: ${eglError()}" }
+        encoderEgl = EGL14.eglCreateWindowSurface(
+            eglDisplay,
+            eglConfig,
+            encoderSurface,
+            intArrayOf(EGL14.EGL_NONE),
+            0
+        )
+        check(encoderEgl != EGL14.EGL_NO_SURFACE) {
+            "Encoder EGL surface failed: ${eglError()}"
+        }
+        check(EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)) {
+            "eglMakeCurrent failed: ${eglError()}"
+        }
+
+        program = buildProgram()
+        aPos = GLES20.glGetAttribLocation(program, "aPos")
+        uOutFromTarget = GLES20.glGetUniformLocation(program, "uOutFromTarget")
+        uImgFromOut = GLES20.glGetUniformLocation(program, "uImgFromOut")
+        uFlipY = GLES20.glGetUniformLocation(program, "uFlipY")
+        uCrop = GLES20.glGetUniformLocation(program, "uCrop")
+        uSrcSize = GLES20.glGetUniformLocation(program, "uSrcSize")
+        uPattern = GLES20.glGetUniformLocation(program, "uPattern")
+        uMono = GLES20.glGetUniformLocation(program, "uMono")
+        uTex = GLES20.glGetUniformLocation(program, "uTex")
+
+        quad = ByteBuffer.allocateDirect(8 * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
+                position(0)
+            }
+
+        val textures = IntArray(1)
+        GLES20.glGenTextures(1, textures, 0)
+        textureId = textures[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES20.GL_TEXTURE_MIN_FILTER,
+            GLES20.GL_LINEAR
+        )
+        GLES20.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES20.GL_TEXTURE_MAG_FILTER,
+            GLES20.GL_LINEAR
+        )
+        GLES20.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES20.GL_TEXTURE_WRAP_S,
+            GLES20.GL_CLAMP_TO_EDGE
+        )
+        GLES20.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES20.GL_TEXTURE_WRAP_T,
+            GLES20.GL_CLAMP_TO_EDGE
+        )
+
+        val texture = SurfaceTexture(textureId).apply {
+            setDefaultBufferSize(source.width, source.height)
+            setOnFrameAvailableListener({ onFrameAvailable() }, handler)
+        }
+        inputTexture = texture
+        createdInputSurface = Surface(texture)
+
+        GLES20.glUseProgram(program)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform2f(uSrcSize, source.width.toFloat(), source.height.toFloat())
+        GLES20.glUniform1f(uPattern, if (output.testPattern) 1f else 0f)
+        GLES20.glUniform1f(uMono, if (output.effect == FrameEffect.MONOCHROME) 1f else 0f)
+        GLES20.glUniform4f(uCrop, 0f, 0f, 1f, 1f)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+    }
+
+    private fun onFrameAvailable() {
+        if (released) return
+        val texture = inputTexture ?: return
+        val startNs = System.nanoTime()
+        try {
+            texture.updateTexImage()
+            val timestampNs = texture.timestamp
+            texture.getTransformMatrix(stMatrix)
+            if (!stMatrix.contentEquals(lastStMatrix)) {
+                stMatrix.copyInto(lastStMatrix)
+                textureOrientation = SurfaceTextureMatrix.decode(stMatrix)
+                GLES20.glUniform4f(
+                    uCrop,
+                    textureOrientation.cropLeft.toFloat(),
+                    textureOrientation.cropTop.toFloat(),
+                    textureOrientation.cropWidth.toFloat(),
+                    textureOrientation.cropHeight.toFloat()
+                )
+                Log.d(
+                    TAG,
+                    "> GPU input texture matrix: ${stMatrix.joinToString(",") { "%.4f".format(it) }}" +
+                            " -> $textureOrientation"
+                )
+            }
+            val window = inputMeter.add(timestampNs)
+
+            // Encoder pass: the output image itself, stamped with the sensor timestamp.
+            draw(outputWidth, outputHeight, identityMat3, 1f)
+            val sampleFinish = framesRendered % GPU_FINISH_SAMPLE_INTERVAL == 0L
+            var finishNs = 0L
+            if (sampleFinish) {
+                val finishStart = System.nanoTime()
+                GLES20.glFinish()
+                finishNs = System.nanoTime() - finishStart
+            }
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEgl, timestampNs)
+            if (!EGL14.eglSwapBuffers(eglDisplay, encoderEgl)) {
+                reportError("Encoder surface rejected a frame: ${eglError()}", null)
+                return
+            }
+
+            serviceSnapshot()
+
+            if (previewEgl != EGL14.EGL_NO_SURFACE && framesRendered % previewInterval == 0L) {
+                if (EGL14.eglMakeCurrent(eglDisplay, previewEgl, previewEgl, eglContext)) {
+                    draw(previewWidth, previewHeight, previewOutFromTarget, 1f)
+                    EGL14.eglSwapBuffers(eglDisplay, previewEgl)
+                    synchronized(statsLock) { previewFrames++ }
+                }
+                EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)
+            }
+
+            if (previewProbeCountdown > 0 && --previewProbeCountdown == 0) runPreviewProbe()
+
+            val frameNs = System.nanoTime() - startNs
+            // Sensor timestamps use the elapsed-realtime clock on REALTIME
+            // devices; elsewhere this latency is only a relative indicator.
+            val latencyNs = SystemClock.elapsedRealtimeNanos() - timestampNs
+            synchronized(statsLock) {
+                framesRendered++
+                frameNsSum += frameNs
+                if (frameNs > frameNsMax) frameNsMax = frameNs
+                if (frameNs > expectedPeriodNs) overrunFrames++
+                if (sampleFinish) {
+                    finishSamples++
+                    finishNsSum += finishNs
+                    if (finishNs > finishNsMax) finishNsMax = finishNs
+                }
+                if (latencyNs in 0L..1_000_000_000L) {
+                    latencySamples++
+                    latencyNsSum += latencyNs
+                    if (latencyNs > latencyNsMax) latencyNsMax = latencyNs
+                }
+            }
+            if (window != null) {
+                Log.d(
+                    TAG,
+                    ("> GPU input FPS=%.3f, timestamp delta=[%d,%d] ns, source=%s, output=%s")
+                        .format(
+                            window.fps,
+                            window.minDeltaNs,
+                            window.maxDeltaNs,
+                            source.tag,
+                            output.resolution.tag
+                        )
+                )
+            }
+        } catch (error: Throwable) {
+            reportError("GPU transform failed", error)
+        }
+    }
+
+    private fun draw(width: Int, height: Int, outFromTarget: FloatArray, flipY: Float) {
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glUniformMatrix3fv(uOutFromTarget, 1, false, outFromTarget, 0)
+        GLES20.glUniformMatrix3fv(uImgFromOut, 1, false, imgFromOut, 0)
+        GLES20.glUniform1f(uFlipY, flipY)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun serviceSnapshot() {
+        val callback = snapshotCallback ?: return
+        try {
+            if (snapshotFramesWaited < 0) {
+                ensureSnapshotTargets()
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, snapshotFbo)
+                // Flip so the first row read back is the top row of the image.
+                draw(outputWidth, outputHeight, identityMat3, -1f)
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, snapshotPbo)
+                GLES30.glReadPixels(
+                    0,
+                    0,
+                    outputWidth,
+                    outputHeight,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    0
+                )
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                snapshotSync = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                GLES20.glFlush()
+                snapshotFramesWaited = 0
+                return
+            }
+            snapshotFramesWaited++
+            val status = GLES30.glClientWaitSync(snapshotSync, 0, 0L)
+            val ready = status == GLES30.GL_ALREADY_SIGNALED ||
+                    status == GLES30.GL_CONDITION_SATISFIED
+            if (!ready && snapshotFramesWaited < fps) return
+            GLES30.glDeleteSync(snapshotSync)
+            snapshotSync = 0L
+            snapshotCallback = null
+
+            val byteCount = outputWidth * outputHeight * 4
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, snapshotPbo)
+            val mapped = GLES30.glMapBufferRange(
+                GLES30.GL_PIXEL_PACK_BUFFER,
+                0,
+                byteCount,
+                GLES30.GL_MAP_READ_BIT
+            ) as? ByteBuffer
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            if (mapped == null) {
+                callback(null)
+                return
+            }
+            // Copying 10-33 MB on this thread costs a camera frame (measured:
+            // a dropped slot ~40 ms after a photo at 2580x1080). The mapped
+            // memory stays valid until unmapped, so a worker copies it while
+            // rendering continues, then this thread unmaps.
+            snapshotCopyInFlight = true
+            Thread({
+                val bitmap = try {
+                    mapped.order(ByteOrder.nativeOrder())
+                    Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+                        .apply { copyPixelsFromBuffer(mapped) }
+                } catch (error: Throwable) {
+                    Log.e(TAG, "> GPU snapshot copy failed", error)
+                    null
+                }
+                handler.post {
+                    snapshotCopyInFlight = false
+                    if (!glReleased) {
+                        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, snapshotPbo)
+                        GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+                        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                    }
+                }
+                callback(bitmap)
+            }, "ProtoCam-Snapshot").start()
+        } catch (error: Throwable) {
+            Log.e(TAG, "> GPU snapshot failed", error)
+            snapshotCallback = null
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            callback(null)
+        }
+    }
+
+    /** Synchronous and test-only; cadence during the probe frame is irrelevant. */
+    private fun runPreviewProbe() {
+        if (previewWidth <= 0 || previewHeight <= 0) return
+        val width = previewWidth / 2
+        val height = previewHeight / 2
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        val texture = ids[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+        )
+        GLES20.glTexParameteri(
+            GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST
+        )
+        GLES20.glTexParameteri(
+            GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST
+        )
+        GLES20.glGenFramebuffers(1, ids, 0)
+        val framebuffer = ids[0]
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, texture, 0
+            )
+            // Same mapping as the on-screen preview pass; flipped so row 0 is the top.
+            draw(width, height, previewOutFromTarget, -1f)
+            val pixels = ByteBuffer.allocateDirect(width * height * 4)
+                .order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(
+                0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels
+            )
+            val argb = IntArray(width * height) { index ->
+                val offset = index * 4
+                val r = pixels.get(offset).toInt() and 0xFF
+                val g = pixels.get(offset + 1).toInt() and 0xFF
+                val b = pixels.get(offset + 2).toInt() and 0xFF
+                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            val result = GeometryProbe.analyze(argb, width, height)
+            val ok = result != null && result.isRound() &&
+                    result.rotationDegrees == previewProbeExpectedRotation &&
+                    result.mirrored == output.mirror
+            Log.i(
+                TAG,
+                "> GPU preview geometry: view=${previewWidth}x$previewHeight, " +
+                        "probe=${width}x$height, ${result?.compact() ?: "no pattern found"}, " +
+                        "expectedRotation=$previewProbeExpectedRotation, previewOk=$ok"
+            )
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+            GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
+        }
+    }
+
+    private fun ensureSnapshotTargets() {
+        if (snapshotFbo != 0) return
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        snapshotTexture = ids[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, snapshotTexture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_RGBA,
+            outputWidth,
+            outputHeight,
+            0,
+            GLES20.GL_RGBA,
+            GLES20.GL_UNSIGNED_BYTE,
+            null
+        )
+        GLES20.glTexParameteri(
+            GLES20.GL_TEXTURE_2D,
+            GLES20.GL_TEXTURE_MIN_FILTER,
+            GLES20.GL_NEAREST
+        )
+        GLES20.glTexParameteri(
+            GLES20.GL_TEXTURE_2D,
+            GLES20.GL_TEXTURE_MAG_FILTER,
+            GLES20.GL_NEAREST
+        )
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+
+        GLES20.glGenFramebuffers(1, ids, 0)
+        snapshotFbo = ids[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, snapshotFbo)
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER,
+            GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D,
+            snapshotTexture,
+            0
+        )
+        check(
+            GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) ==
+                    GLES20.GL_FRAMEBUFFER_COMPLETE
+        ) { "Snapshot framebuffer incomplete" }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+
+        GLES20.glGenBuffers(1, ids, 0)
+        snapshotPbo = ids[0]
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, snapshotPbo)
+        GLES30.glBufferData(
+            GLES30.GL_PIXEL_PACK_BUFFER,
+            outputWidth * outputHeight * 4,
+            null,
+            GLES30.GL_STREAM_READ
+        )
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+    }
+
+    private fun buildProgram(): Int {
+        fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source.trimIndent())
+            GLES20.glCompileShader(shader)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+            check(status[0] == GLES20.GL_TRUE) {
+                "Shader compile failed: ${GLES20.glGetShaderInfoLog(shader)}"
+            }
+            return shader
+        }
+        val vertex = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
+        val fragment = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
+        val linked = GLES20.glCreateProgram()
+        GLES20.glAttachShader(linked, vertex)
+        GLES20.glAttachShader(linked, fragment)
+        GLES20.glLinkProgram(linked)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(linked, GLES20.GL_LINK_STATUS, status, 0)
+        check(status[0] == GLES20.GL_TRUE) {
+            "Program link failed: ${GLES20.glGetProgramInfoLog(linked)}"
+        }
+        GLES20.glDeleteShader(vertex)
+        GLES20.glDeleteShader(fragment)
+        return linked
+    }
+
+    private fun destroyPreviewSurface() {
+        if (previewEgl != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglMakeCurrent(eglDisplay, encoderEgl, encoderEgl, eglContext)
+            EGL14.eglDestroySurface(eglDisplay, previewEgl)
+            previewEgl = EGL14.EGL_NO_SURFACE
+        }
+    }
+
+    private fun releaseGl() {
+        glReleased = true
+        snapshotCallback?.let { callback ->
+            snapshotCallback = null
+            callback(null)
+        }
+        inputTexture?.setOnFrameAvailableListener(null)
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(
+                eglDisplay,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_CONTEXT
+            )
+            if (previewEgl != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, previewEgl)
+                previewEgl = EGL14.EGL_NO_SURFACE
+            }
+            if (encoderEgl != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, encoderEgl)
+                encoderEgl = EGL14.EGL_NO_SURFACE
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                eglContext = EGL14.EGL_NO_CONTEXT
+            }
+            EGL14.eglReleaseThread()
+            EGL14.eglTerminate(eglDisplay)
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+        }
+        createdInputSurface?.release()
+        createdInputSurface = null
+        inputTexture?.release()
+        inputTexture = null
+    }
+
+    private fun reportError(message: String, error: Throwable?) {
+        if (errorReported || released) return
+        errorReported = true
+        Log.e(TAG, "> $message", error)
+        listener.onPipelineError(message, error)
+    }
+
+    private fun eglError(): String = "0x${Integer.toHexString(EGL14.eglGetError())}"
+}

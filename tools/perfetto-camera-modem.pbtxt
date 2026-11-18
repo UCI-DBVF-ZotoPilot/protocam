@@ -1,0 +1,61 @@
+# ProtoCam: camera / modem coupling trace (Perfetto text config).
+#
+# Question: what happens inside the SoC at the moment a camera start-of-frame
+# goes missing while the cellular modem is active?
+#
+# Recorded (kernel hardware/power events and the camera stack's own markers):
+#   - hardware interrupts by IRQ name (camera CSID/IFE/CSIPHY, modem IPC such as
+#     glink/smp2p/ipcc, Wi-Fi, ...), softirq categories, inter-CPU interrupts
+#   - CPU idle-state entry/exit and CPU frequency changes
+#   - clock rate/enable changes, interconnect bandwidth votes, RPMh power
+#     requests, regulator voltage changes
+#   - suspend/resume and kernel wakeup sources
+#   - atrace "camera" category: camera service / HAL trace markers
+#
+# Deliberately NOT recorded: scheduler data (sched_switch/waking), process and
+# thread lists, package lists, logcat, network, input, battery history,
+# userspace slices of other apps. The trace therefore carries hardware/driver
+# names and thread IDs, not which apps were running.
+#
+# Some events may be unavailable on a user build or this kernel; Perfetto then
+# records a setup error in the trace stats instead of failing.
+
+buffers {
+  size_kb: 131072
+  fill_policy: DISCARD
+}
+
+data_sources {
+  config {
+    name: "linux.ftrace"
+    target_buffer: 0
+    ftrace_config {
+      ftrace_events: "irq/irq_handler_entry"
+      ftrace_events: "irq/irq_handler_exit"
+      ftrace_events: "irq/softirq_entry"
+      ftrace_events: "irq/softirq_exit"
+      ftrace_events: "ipi/ipi_entry"
+      ftrace_events: "ipi/ipi_exit"
+      ftrace_events: "power/cpu_idle"
+      ftrace_events: "power/cpu_frequency"
+      ftrace_events: "power/suspend_resume"
+      ftrace_events: "power/wakeup_source_activate"
+      ftrace_events: "power/wakeup_source_deactivate"
+      ftrace_events: "clk/clk_set_rate"
+      ftrace_events: "clk/clk_enable"
+      ftrace_events: "clk/clk_disable"
+      ftrace_events: "interconnect/icc_set_bw"
+      ftrace_events: "rpmh/rpmh_send_msg"
+      ftrace_events: "regulator/regulator_set_voltage"
+      atrace_categories: "camera"
+      buffer_size_kb: 16384
+      drain_period_ms: 250
+    }
+  }
+}
+
+# 4 minutes, streamed to the output file so nothing is lost to a ring buffer.
+duration_ms: 240000
+write_into_file: true
+file_write_period_ms: 2500
+max_file_size_bytes: 1500000000
