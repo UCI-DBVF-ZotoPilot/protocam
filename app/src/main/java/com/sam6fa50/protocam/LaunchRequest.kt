@@ -84,6 +84,7 @@ internal data class LaunchRequest(
         const val EXTRA_RAW_PRIVATE_ENCODER = "raw_private_encoder"
         const val EXTRA_RAW_PRIVATE_USAGE = "raw_private_usage"
         const val EXTRA_RAW_FPS = "raw_fps"
+        const val EXTRA_RAW_RECORD_FRAMES = "raw_record_frames"
 
         private val QUARTER_TURNS = setOf(0, 90, 180, 270)
 
@@ -111,7 +112,8 @@ internal data class LaunchRequest(
                 forceHighSpeed = intent.getBooleanExtra(EXTRA_RAW_FORCE_HIGH_SPEED, false),
                 privateEncoder = intent.getBooleanExtra(EXTRA_RAW_PRIVATE_ENCODER, false),
                 privateUsage = intent.getStringExtra(EXTRA_RAW_PRIVATE_USAGE)?.lowercase() ?: "video",
-                fps = intent.getIntExtra(EXTRA_RAW_FPS, 0).takeIf { it > 0 }
+                fps = intent.getIntExtra(EXTRA_RAW_FPS, 0).takeIf { it > 0 },
+                recordFrames = intent.getIntExtra(EXTRA_RAW_RECORD_FRAMES, 0).coerceIn(0, 600)
             )
         }
 

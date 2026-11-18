@@ -64,9 +64,34 @@ internal data class RawStats(
             whiteLevel: Int,
             roiSize: Int = 512,
             frameStep: Int = 2
+        ): RawStats = compute(width, height, layout, whiteLevel, roiSize, frameStep) { x, y ->
+            data.get(y * rowStride + x).toInt() and 0xFFFF
+        }
+
+        /** Packed RAW10 rows [rowStride] bytes apart (see [Raw10]). */
+        fun computeRaw10(
+            data: java.nio.ByteBuffer,
+            width: Int,
+            height: Int,
+            rowStride: Int,
+            layout: IntArray,
+            whiteLevel: Int,
+            roiSize: Int = 512,
+            frameStep: Int = 2
+        ): RawStats = compute(width, height, layout, whiteLevel, roiSize, frameStep) { x, y ->
+            Raw10.sample(data, rowStride, x, y)
+        }
+
+        private fun compute(
+            width: Int,
+            height: Int,
+            layout: IntArray,
+            whiteLevel: Int,
+            roiSize: Int,
+            frameStep: Int,
+            at: (Int, Int) -> Int
         ): RawStats {
-            fun at(x: Int, y: Int): Int = data.get(y * rowStride + x).toInt() and 0xFFFF
-            fun channel(x: Int, y: Int): Int = layout[(x and 1) + 2 * (y and 1)]
+            val channel = { x: Int, y: Int -> layout[(x and 1) + 2 * (y and 1)] }
 
             val sums = DoubleArray(4)
             val counts = IntArray(4)

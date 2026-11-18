@@ -24,11 +24,14 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
+import android.util.Size
 import android.view.Surface
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /** What `--ez raw_probe true` asks for; see [LaunchRequest]. */
 internal data class RawProbeRequest(
@@ -64,7 +67,13 @@ internal data class RawProbeRequest(
      */
     val privateUsage: String = "video",
     /** Fixed high-speed rate; null = the private size's fastest advertised fixed range. */
-    val fps: Int? = null
+    val fps: Int? = null,
+    /**
+     * Records this many consecutive RAW frames (0 = off) to
+     * `files/raw/seq_<time>/` with a header and per-frame metadata CSV.
+     * Only the newest sequence is kept, to bound storage.
+     */
+    val recordFrames: Int = 0
 )
 
 /** Lab-only framework access for the RAW probe (objective P1). Null in Play. */
@@ -112,6 +121,12 @@ internal class RawProbe(
     private val vendorSettings: List<VendorSetting>,
     private val outputDir: File,
     private val labHooks: LabCameraHooks?,
+    /**
+     * Optional capture backend whose high-speed plan drives the forced path
+     * (e.g. `qualcomm_hidden` for exact 100 FPS): its ranges, vendor request
+     * settings, and post-validation request rewrite. Null = fixed ranges.
+     */
+    private val backend: CaptureBackend? = null,
     private val onFinished: (String) -> Unit
 ) {
     private companion object {
@@ -132,6 +147,11 @@ internal class RawProbe(
         characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
     )
     private val results = ConcurrentHashMap<Long, TotalCaptureResult>()
+    private var plan: HighSpeedCapturePlan? = null
+    // Statistics and DNG writing run here on a copy, so the camera thread
+    // releases RAW images at once (synchronous statistics cost frames).
+    private val statsExecutor = Executors.newSingleThreadExecutor { Thread(it, "ProtoCam-RawStats") }
+    private var recorder: RawSequenceRecorder? = null
 
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -159,8 +179,8 @@ internal class RawProbe(
     private var minImageDelta = Long.MAX_VALUE
     private var maxImageDelta = 0L
     private var statsTaken = 0
-    private var lastStats: RawStats? = null
-    private var dngPath: String? = null
+    @Volatile private var lastStats: RawStats? = null
+    @Volatile private var dngPath: String? = null
     private var firstResultLine: String? = null
     private var finished = false
 
@@ -191,7 +211,45 @@ internal class RawProbe(
                         "privateSize=${request.privateSize?.tag ?: "none"} omitRaw=${request.omitRaw} " +
                         "privateEncoder=${request.privateEncoder} privateUsage=${request.privateUsage}"
             )
-            reader = ImageReader.newInstance(size.width, size.height, request.format, 4).apply {
+            val activeBackend = backend
+            val private = request.privateSize
+            if (activeBackend != null && private != null &&
+                request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED
+            ) {
+                val fps = request.fps ?: activeBackend.defaultFrameRate(request.cameraId, characteristics)
+                if (fps == null) {
+                    finish("backend ${activeBackend.id} has no default rate for camera ${request.cameraId}")
+                    return@post
+                }
+                plan = try {
+                    activeBackend.createHighSpeedPlan(request.cameraId, characteristics, private, fps)
+                } catch (error: RuntimeException) {
+                    finish("backend ${activeBackend.id} plan failed: ${error.message}")
+                    return@post
+                }
+                Log.i(
+                    TAG,
+                    "> RAW kind=plan backend=${activeBackend.id} fps=$fps " +
+                            "requestRange=${plan?.requestFpsRange} sessionRange=${plan?.sessionFpsRange} " +
+                            "effectiveFps=${plan?.effectiveFps} ${plan?.detail}"
+                )
+            }
+            if (request.recordFrames > 0) {
+                recorder = RawSequenceRecorder(
+                    outputDir,
+                    request.recordFrames,
+                    "camera=${request.cameraId}\nformat=${formatName(request.format)}\n" +
+                            "width=${size.width}\nheight=${size.height}\n" +
+                            "cfaArrangement=${characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)}\n" +
+                            "whiteLevel=${characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)}\n" +
+                            "blackLevelPattern=${characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)}\n" +
+                            "backend=${backend?.id ?: "none"}\nrequestedFps=${request.fps ?: "auto"}\n" +
+                            "plan=${plan?.detail ?: "none"}\n"
+                )
+            }
+            // Recording holds images while they are written; give it slack.
+            val maxImages = if (recorder != null) 12 else 8
+            reader = ImageReader.newInstance(size.width, size.height, request.format, maxImages).apply {
                 setOnImageAvailableListener({ onImage(it) }, handler)
             }
             request.privateSize?.let { private ->
@@ -234,7 +292,11 @@ internal class RawProbe(
         }
     }
 
-    private fun buildRequest(device: CameraDevice, minDuration: Long): CaptureRequest.Builder =
+    private fun buildRequest(
+        device: CameraDevice,
+        minDuration: Long,
+        forSession: Boolean = false
+    ): CaptureRequest.Builder =
         device.createCaptureRequest(
             if (request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED) {
                 CameraDevice.TEMPLATE_RECORD
@@ -249,14 +311,17 @@ internal class RawProbe(
                 set(CaptureRequest.SENSOR_SENSITIVITY, request.iso ?: 100)
                 set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(minDuration, exposure))
             } else {
-                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, targetRange(minDuration))
+                val planned = plan?.let { if (forSession) it.sessionFpsRange else it.requestFpsRange }
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, planned ?: targetRange(minDuration))
             }
+            plan?.let { backend?.applyRequestSettings(this, characteristics, it) }
             vendorSettings.forEach { (key, value) -> set(key, value) }
         }
 
     /** High-speed sessions need the private size's fastest fixed range; otherwise RAW's own rate. */
     private fun targetRange(minDuration: Long): Range<Int> {
         val private = request.privateSize
+        plan?.let { return Range(it.effectiveFps.toInt(), it.effectiveFps.toInt()) }
         request.fps?.let { return Range(it, it) }
         if (request.sessionType == SessionConfiguration.SESSION_HIGH_SPEED && private != null) {
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -326,7 +391,7 @@ internal class RawProbe(
         if (request.sessionType != SessionConfiguration.SESSION_HIGH_SPEED) {
             return finish("forced high speed needs raw_session_type 1")
         }
-        val params = buildRequest(device, minDuration).build()
+        val params = buildRequest(device, minDuration, forSession = true).build()
         val failure = hooks.createHighSpeedSession(
             device,
             outputSurfaces().map(::OutputConfiguration),
@@ -340,13 +405,18 @@ internal class RawProbe(
                     val highSpeed = configured as? CameraConstrainedHighSpeedCaptureSession
                         ?: return finish("wrapped session is not high speed: ${configured.javaClass.name}")
                     val base = buildRequest(device, minDuration).apply { private.forEach(::addTarget) }.build()
-                    val burst = highSpeed.createHighSpeedRequestList(base)
+                    val generated = highSpeed.createHighSpeedRequestList(base)
+                    // The backend's own last step (the exact-range rewrite for qualcomm_hidden).
+                    val burst = plan?.let { active ->
+                        backend?.finalizeGeneratedRequests(highSpeed, generated, active)
+                    } ?: generated
                     if (!request.omitRaw) hooks.addTarget(burst, requireNotNull(reader).surface)
                     Log.i(
                         TAG,
                         "> RAW kind=burst size=${burst.size} " +
-                                "aeRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
-                                "rawInRequests=${!request.omitRaw}"
+                                "sessionRange=${params.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
+                                "requestRange=${burst.firstOrNull()?.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)} " +
+                                "backend=${backend?.id ?: "none"} rawInRequests=${!request.omitRaw}"
                     )
                     startNs = System.nanoTime()
                     try {
@@ -377,6 +447,12 @@ internal class RawProbe(
                 }
                 lastTimestamp = timestamp
                 frames++
+                recorder?.onResult(
+                    timestamp,
+                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                    result.get(CaptureResult.SENSOR_SENSITIVITY),
+                    result.get(CaptureResult.SENSOR_FRAME_DURATION)
+                )
                 results[timestamp] = result
                 results.keys.removeIf { it < timestamp - 1_000_000_000L }
                 if (firstResultLine == null) firstResultLine = describeResult(result)
@@ -424,51 +500,94 @@ internal class RawProbe(
     }
 
     private fun onImage(source: ImageReader) {
+        recorder?.let { active ->
+            // Every frame, in order; the writer closes recorded images.
+            val image = try {
+                source.acquireNextImage()
+            } catch (error: IllegalStateException) {
+                active.acquireFailures++
+                null
+            } ?: return
+            if (finished) return image.close()
+            countImage(image.timestamp)
+            if (!active.offer(image)) image.close()
+            return
+        }
         val image = source.acquireLatestImage() ?: return
         image.use { frame ->
             if (finished) return
-            images++
             val ts = frame.timestamp
-            if (firstImageTs < 0) firstImageTs = ts
-            if (lastImageTs >= 0) {
-                minImageDelta = minOf(minImageDelta, ts - lastImageTs)
-                maxImageDelta = maxOf(maxImageDelta, ts - lastImageTs)
-            }
-            lastImageTs = ts
+            countImage(ts)
             val elapsedS = (System.nanoTime() - startNs) / 1e9
             val due = statsTaken < STATS_SAMPLES &&
                     elapsedS >= (statsTaken + 1) * request.seconds / (STATS_SAMPLES + 1.0)
-            if (due && frame.format == ImageFormat.RAW_SENSOR && layout != null) {
+            if (due && layout != null &&
+                (frame.format == ImageFormat.RAW_SENSOR || frame.format == ImageFormat.RAW10)
+            ) {
                 statsTaken++
-                lastStats = statsOf(frame).also { stats ->
-                    Log.i(TAG, "> RAW kind=stats sample=$statsTaken t=${"%.2f".format(elapsedS)}s ${stats.compact()}")
+                val sample = statsTaken
+                val plane = frame.planes[0]
+                val copy = ByteBuffer.allocateDirect(plane.buffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
+                copy.put(plane.buffer.duplicate()).flip()
+                val shape = FrameShape(frame.format, frame.width, frame.height, plane.rowStride, plane.pixelStride, ts)
+                statsExecutor.execute {
+                    val stats = statsOf(copy, shape)
+                    lastStats = stats
+                    Log.i(TAG, "> RAW kind=stats sample=$sample t=${"%.2f".format(elapsedS)}s ${stats.compact()}")
+                    if (request.saveDng && dngPath == null && shape.format == ImageFormat.RAW_SENSOR) {
+                        saveDng(copy, shape)
+                    }
                 }
-                if (request.saveDng && dngPath == null) saveDng(frame)
             }
         }
     }
 
-    private fun statsOf(frame: Image): RawStats {
-        val plane = frame.planes[0]
-        val shorts = plane.buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    /** What the off-thread statistics and DNG writer need from an image. */
+    private class FrameShape(
+        val format: Int,
+        val width: Int,
+        val height: Int,
+        val rowStride: Int,
+        val pixelStride: Int,
+        val timestamp: Long
+    )
+
+    private fun countImage(ts: Long) {
+        images++
+        if (firstImageTs < 0) firstImageTs = ts
+        if (lastImageTs >= 0) {
+            minImageDelta = minOf(minImageDelta, ts - lastImageTs)
+            maxImageDelta = maxOf(maxImageDelta, ts - lastImageTs)
+        }
+        lastImageTs = ts
+    }
+
+    private fun statsOf(data: ByteBuffer, shape: FrameShape): RawStats {
         val white = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023
+        if (shape.format == ImageFormat.RAW10) {
+            return RawStats.computeRaw10(data, shape.width, shape.height, shape.rowStride, requireNotNull(layout), white)
+        }
         return RawStats.compute(
-            shorts,
-            frame.width,
-            frame.height,
-            plane.rowStride / plane.pixelStride,
+            data.asShortBuffer(),
+            shape.width,
+            shape.height,
+            shape.rowStride / shape.pixelStride,
             requireNotNull(layout),
             white
         )
     }
 
-    private fun saveDng(frame: Image) {
-        val result = results[frame.timestamp] ?: return
+    /** DNG from a 16-bit copy; needs unpadded rows (true for this sensor) and the frame's result. */
+    private fun saveDng(data: ByteBuffer, shape: FrameShape) {
+        val result = results[shape.timestamp] ?: return
+        if (shape.rowStride != shape.width * 2) return
         runCatching {
             outputDir.mkdirs()
-            val file = File(outputDir, "raw_cam${request.cameraId}_${frame.timestamp}.dng")
+            val file = File(outputDir, "raw_cam${request.cameraId}_${shape.timestamp}.dng")
             DngCreator(characteristics, result).use { creator ->
-                file.outputStream().use { out -> creator.writeImage(out, frame) }
+                file.outputStream().use { out ->
+                    creator.writeByteBuffer(out, Size(shape.width, shape.height), data.duplicate().rewind() as ByteBuffer, 0)
+                }
             }
             dngPath = "${file.path} (${file.length()} bytes)"
         }.onFailure { error -> Log.w(TAG, "> RAW DNG write failed: ${error.message}") }
@@ -477,6 +596,8 @@ internal class RawProbe(
     private fun finish(error: String?, summary: String? = null) {
         if (finished) return
         finished = true
+        statsExecutor.shutdown()
+        statsExecutor.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)
         val elapsedS = if (startNs > 0) (System.nanoTime() - startNs) / 1e9 else 0.0
         val spanS = if (frames > 1) (lastTimestamp - firstTimestamp) / 1e9 else 0.0
         val fps = if (spanS > 0) (frames - 1) / spanS else 0.0
@@ -493,6 +614,9 @@ internal class RawProbe(
         }
         if (summary == null) {
             if (error != null) Log.e(TAG, line) else Log.i(TAG, line)
+        }
+        recorder?.let { active ->
+            Log.i(TAG, "> RAW kind=record ${active.finish()}")
         }
         runCatching { session?.close() }
         runCatching { camera?.close() }

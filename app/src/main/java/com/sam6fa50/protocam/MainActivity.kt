@@ -414,12 +414,23 @@ class MainActivity : ComponentActivity() {
         setHeadline("RAW probe running…")
         val (settings, problems) = CaptureBackendRegistry.rawVendorSettings(request.vendorSpec)
         problems.forEach { problem -> Log.w(TAG, "> RAW vendor: $problem") }
+        // `--es capture_backend qualcomm_hidden` drives the forced high-speed plan.
+        val probeBackend = launch.backendId?.let { id ->
+            when (val selection = CaptureBackendRegistry.select(manager, id)) {
+                is BackendSelection.Selected -> selection.backend
+                is BackendSelection.Unavailable -> {
+                    Log.w(TAG, "> RAW backend: ${selection.reason}")
+                    null
+                }
+            }
+        }
         RawProbe(
             manager,
             request,
             settings,
             File(filesDir, "raw"),
-            CaptureBackendRegistry.labCameraHooks()
+            CaptureBackendRegistry.labCameraHooks(),
+            probeBackend
         ) { summary ->
             runOnUiThread { if (!destroyed) setHeadline(summary) }
         }.start()

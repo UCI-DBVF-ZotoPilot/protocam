@@ -535,11 +535,16 @@ The end goal is emulating various cameras. These are standing objectives,
 not abandoned ideas; do not mark any of them impossible without exhausting
 the routes listed.
 
-- **P1: RAW (or linear) data at high frame rates. Achieved at 120 FPS
-  (2026-11-18):** RAW10 at 4096x3072 streams at exactly 120.000 FPS in a
-  constrained high-speed session, sustained for 20 s with 0 failures (lab
-  forced path; details below). Next: wire it into a usable capture mode and
-  push past 120.
+- **P1: RAW (or linear) data at high frame rates. Achieved at 100 and 120
+  FPS (2026-11-18):** RAW10 at 4096x3072 streams in a constrained high-speed
+  session:
+  - at exactly 100.000 FPS via the `qualcomm_hidden` plan (10 s, every gap
+    10.000 ms, 0 failures), and records to app-private storage at the full
+    rate;
+  - at exactly 120.000 FPS via the public range (20 s, 0 failures).
+
+  Both use the lab forced path; details below. Next: a first-class capture
+  mode, P3 offline emulation, and pushing past 120.
   Routes to investigate, all within legal bounds (public AOSP source,
   publicly released vendor code, our own device):
   - The high-speed RAW rejection (`SurfaceUtils.checkHighSpeedSurfaceFormat`)
@@ -652,25 +657,102 @@ the routes listed.
     which typically select the OEM camera app's slow-motion mode or
     allow-list packages.
 
+  - **RAW at exactly 100.000 FPS through the Qualcomm backend, with
+    recording** (2026-11-18; logs `test-logs/3q_q*.log`). Read this first
+    when resuming P1 work.
+
+    How it works:
+    - The RAW probe's forced path takes the capture backend's own
+      high-speed plan (`--es capture_backend qualcomm_hidden --ei raw_fps 100`).
+    - That plan is: session and request range `[60,120]` (the advertised
+      range containing 100), the dynamic-FPS session key with stepping off,
+      `disableFPSLimits`, the calibrated
+      `overrideSensorFrameDuration=10005157`, and the post-validation
+      rewrite of every generated request to `[100,100]`.
+    - RAW is added to the burst last.
+
+    | Run | Result |
+    | --- | --- |
+    | Q1 (first try): RAW10, live statistics on the camera thread | Exact 10 ms spacing, but 88 FPS (6 failures, 22 lost buffers). The cause was synchronous RAW10 statistics, ~0.3 s per sample. |
+    | **Q1b: RAW10, statistics off-thread on a copy, 10 s** | **991 frames, exactly 100.000 FPS, every gap 10,000,000 ns (min = max), 0 failures, 0 lost buffers.** Preview and encoder alongside; reported frame duration 10.000 ms. |
+    | Q2b: RAW_SENSOR (16-bit), 6 s | 98.8 FPS, 0 failures, one 60 ms gap. A 25 MB DNG written from inside the 100 FPS session. |
+    | **Q3: RAW10 recording, 100 frames** | **100/100 written**, consecutive timestamps exactly 10 ms apart, all 100 with metadata (exposure, ISO, frame duration). 1.57 GB. Disk write 2,160 MB/s, sustained wall throughput 1,587 MB/s; the stream stayed at 100.000 FPS with 0 lost buffers. |
+
+    Continuous RAW10 at 100 FPS needs 1,573 MB/s. That is at the measured
+    write throughput, so long recordings are borderline: test 300+ frames
+    next.
+
+    The commands (lab build, airplane mode on, camera 2):
+
+    ```
+    BASE = --ez raw_probe true --es capture_backend qualcomm_hidden --ez raw_force_hs true
+           --ei raw_session_type 1 --es raw_private_size 1280x720 --es raw_private_usage preview
+           --ez raw_private_encoder true --ei raw_fps 100 --es raw_camera 2
+    stream + stats:  BASE --es raw_format raw10 --ei raw_seconds 10
+    record:          BASE --es raw_format raw10 --ei raw_seconds 4 --ei raw_record_frames 100
+    16-bit + DNG:    BASE --ei raw_seconds 6
+    120 FPS public:  same without capture_backend, with --ei raw_fps 120
+    ```
+
+    `tools/run-capture.ps1 -Serial REDACTED-SERIAL -Flavor lab -Extras "..."`
+    runs any of these.
+
+    Where things are:
+    - Sequences go to `files/raw/seq_<millis>/` in the lab app's private
+      storage: `header.txt` (format, size, CFA, white level, black pattern,
+      backend, plan), `frames.csv` (index, sensor timestamp, strides, bytes,
+      exposure, ISO, frame duration), and `frame_NNNNN.raw` (plane 0 as
+      delivered, RAW10 row stride 5120).
+    - Each recording deletes the previous sequence. DNGs from the probe
+      sit in `files/raw/`.
+    - On the phone now: `seq_1794990202015` (Q3, 1.57 GB) and five DNGs
+      (~25 MB each).
+    - To inspect them: `adb shell run-as com.sam6fa50.protocam.lab ls -l files/raw/`.
+      Copying frames to the PC is a deliberate step: they are camera
+      footage.
+
+    Offline conversion:
+    `python tools/raw-sequence-convert.py SEQ_DIR [OUT] [--max-frames N]`
+    writes 16-bit mosaic PGMs plus half-size mono previews. Pure Python;
+    numpy is used when installed. `--self-test` checks the unpacker against
+    the app's `Raw10Test`.
+
+    Code:
+    - `RawProbe.kt`: forced and public paths, backend plan, off-thread
+      statistics and DNG.
+    - `RawSequenceRecorder.kt`: writer thread, header and CSV, newest
+      sequence only.
+    - `Raw10.kt`: unpack and pack, tested.
+    - `RawStats.kt`: one sampler core for RAW_SENSOR and RAW10.
+    - Lab: `ConfigureOnlyProbe.kt` (`configureStreamsChecked`, session
+      wrapping, `mSurfaceSet` target add), with `ExactRangeMutation` used
+      via `QualcommCaptureBackend.finalizeGeneratedRequests`.
+
   - **Next P1 steps:**
-    1. Make RAW at 120 usable:
-       - a lab capture mode that writes RAW10 frames (or a ring buffer of
-         them) to app-private storage for P3 offline processing;
-       - per-frame metadata;
-       - the probe's statistics moved off the camera thread.
-    2. Get past 120 (also P5): set the Oplus session keys
+    1. Make RAW at 100/120 a first-class lab capture mode instead of a probe:
+       - a UI choice ("RAW10 sequence") next to the video modes;
+       - longer recordings (test 300+ frames for sustained throughput, and
+         a ring buffer for "save the last N seconds" if the disk cannot
+         keep up);
+       - the same evidence lines as video (`QUAL`-style), so the
+         qualification store records RAW modes.
+    2. P3: run recorded sequences through the emulation profile offline. An
+       on-PC RAW → OV9281 pipeline (black level, white balance → mono
+       weights, the 3c geometry mesh, gamma) reuses `GeometryMesh` and
+       `EmulationProfile` logic.
+    3. Get past 120 (also P5): set the Oplus session keys
        (`com.oplus.camera.mode`, the package key) to the values the stock
        camera uses for slow motion. Find those values in the declared vendor
        tags and in publicly available Oplus/ColorOS documentation, not by
        extracting the stock app. If 240 recovers, RAW at 240 follows on the
        same forced path.
-    3. RAW from the HFR pipeline's own tap: the `RawCb*` / `IdealRaw`
+    4. RAW from the HFR pipeline's own tap: the `RawCb*` / `IdealRaw`
        contract in publicly released CHI code, and `RAW_PRIVATE` as the
        stream format.
-    4. Smaller or cropped RAW in regular sessions. The sensor modes include
+    5. Smaller or cropped RAW in regular sessions. The sensor modes include
        4096x2304@60 and 2048x1152@240 readouts, but no RAW stream size other
        than 4096x3072 is advertised. Try vendor crop and binning controls.
-    5. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
+    6. Read the publicly released CHI code for the RAW-callback (`RawCb*`,
        `IdealRaw`) contract before setting more values: `EnableIdealRAW`
        crashed the HAL.
 - **P2: NIR sensitivity of this phone's cameras.** **Some NIR response
