@@ -141,6 +141,8 @@ class MainActivity : ComponentActivity() {
     private var autoRecordDone = false
     private var autoPhotoDone = false
     private var destroyed = false
+    /** The running RAW probe; it owns the camera until it finishes (UI thread). */
+    private var rawProbe: RawProbe? = null
     private var detectionGeneration = 0
     private var detectionFinished = false
 
@@ -333,6 +335,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         destroyed = true
+        // A probe outliving the activity would hold the camera until its timer fires.
+        rawProbe?.cancel()
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         controller.release()
         detectionExecutor.shutdownNow()
@@ -411,6 +415,11 @@ class MainActivity : ComponentActivity() {
             setHeadline("RAW probe needs the camera permission")
             return
         }
+        if (rawProbe != null) {
+            // A second probe would open the camera while the first holds it.
+            Log.w(TAG, "> RAW probe already running; new request ignored")
+            return
+        }
         setHeadline("RAW probe running…")
         val (settings, problems) = CaptureBackendRegistry.rawVendorSettings(request.vendorSpec)
         problems.forEach { problem -> Log.w(TAG, "> RAW vendor: $problem") }
@@ -424,7 +433,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        RawProbe(
+        val probe = RawProbe(
             manager,
             request,
             settings,
@@ -433,8 +442,13 @@ class MainActivity : ComponentActivity() {
             probeBackend,
             deviceState = { DeviceStateProbe.snapshot(this) }
         ) { summary ->
-            runOnUiThread { if (!destroyed) setHeadline(summary) }
-        }.start()
+            runOnUiThread {
+                rawProbe = null
+                if (!destroyed) setHeadline(summary)
+            }
+        }
+        rawProbe = probe
+        probe.start()
     }
 
     private fun onCatalogReady(selectedBackend: CaptureBackend, detectedCatalog: ModeCatalog) {

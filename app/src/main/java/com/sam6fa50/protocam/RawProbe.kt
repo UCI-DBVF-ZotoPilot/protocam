@@ -319,6 +319,8 @@ internal class RawProbe(
             }
             manager.openCamera(request.cameraId, executor, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    // Cancelled while the open was pending: hand the camera straight back.
+                    if (finished) return device.close()
                     camera = device
                     configure(device, minDuration)
                 }
@@ -697,6 +699,14 @@ internal class RawProbe(
     }
 
     private var draining = false
+
+    /**
+     * Ends the probe now: the camera closes, and a recording still writes
+     * what it has (CSVs, summary). Safe after it has finished.
+     */
+    fun cancel() {
+        handler.post { finish("cancelled: activity destroyed") }
+    }
 
     /**
      * Ends the probe. A recording run first stops the repeating burst and

@@ -206,8 +206,8 @@ Smaller items:
 
 | ID | Location | Finding | Change | Risk | Status |
 | --- | --- | --- | --- | --- | --- |
-| P2-C1 | `MainActivity.kt:266` `onNewIntent` → `startDetection` → `startRawProbe` | A second `raw_probe` intent while one runs starts a second probe that opens the camera concurrently. | Keep the active probe; ignore (with a log line) or queue a new one until it finishes. | low (lab automation) | pending |
-| P2-C2 | `MainActivity.onDestroy`, `RawProbe` | The probe is never cancelled. After the activity dies it holds the camera until its timer fires (up to 120 s), so a relaunch's controller open conflicts. | `RawProbe.cancel()` from `onDestroy`, through the normal finish path (the recorder still writes its CSVs). | low | pending |
+| P2-C1 | `MainActivity.kt:266` `onNewIntent` → `startDetection` → `startRawProbe` | A second `raw_probe` intent while one runs starts a second probe that opens the camera concurrently. | Keep the active probe; ignore (with a log line) or queue a new one until it finishes. | low (lab automation) | done, device-checked (2026-11-18): a second `raw_probe` intent 3 s in logged "already running; new request ignored", one result at 100.000 FPS, 0 failures. |
+| P2-C2 | `MainActivity.onDestroy`, `RawProbe` | The probe is never cancelled. After the activity dies it holds the camera until its timer fires (up to 120 s), so a relaunch's controller open conflicts. | `RawProbe.cancel()` from `onDestroy`, through the normal finish path (the recorder still writes its CSVs). | low | done, device-checked: Back during a 20 s ring run gave `kind=failed reason=cancelled: activity destroyed` at about 4.7 s; the ring still wrote its 20 frames. A probe started right after ran clean at 100.000 FPS. A camera that opens after cancellation is closed at once. |
 | P2-C3 | `CaptureBackendRegistry` (Play), `ModeSelection` | **Known trap:** a fresh Play install prefers logical camera 0, whose high-speed session hangs the camera service for 1–2 minutes (roadmap "Zoom below 1x"). | Rank logical multi-cameras below physical ones for automatic high-speed selection. | real | pending; device check needs a fresh Play install (consent) |
 | P2-C4 | `ModeCatalog` / qualification | The advertised 240 FPS modes deliver 30 or 7.5 FPS on this phone, but are offered as normal choices until a run fails. | Store a failed observation automatically when the measured rate is far below the request (it already happens for some failures; check that 240 → 30 counts). Showing them as untested is the UI overhaul's job. | real | pending |
 | P2-C5 | `emulation/EmulationProfile.kt` | `outputHeight` 800 with the default `cropOffsetRows` 8 is accepted, but the crop then runs past the sensor (8 + 800 > 800). | Add a cross-parameter check to `resolve` (logged problem, never fatal), with a test. | none (logs) | done (`cropPastTheSensorIsReported`; mirrored in `raw-emulate.py`) |
@@ -245,8 +245,8 @@ Smaller items:
    121 tests, lint 0, DEX audit PASS, both Python self-tests pass.
 2. **Decisions P2-A1 and P2-A2: done (2026-11-18)**, about 100 lines removed.
    Gate: play 114 / lab 121, lint 0, DEX audit PASS.
-3. **Correctness** P2-C1 and P2-C2 (unit test plus one probe run each), then
-   P2-C3 and P2-C4 (device checks with consent).
+3. **Correctness: P2-C1 and P2-C2 done and device-checked (2026-11-18).**
+   Next are P2-C3 and P2-C4 (device checks with consent).
 4. **Structural**, one at a time with device verification: P2-S2 (the UI
    overhaul needs it), then P2-S3 with P2-T1 (3d needs it), then P2-S1 with
    P2-T3 (the RAW mode needs it).
