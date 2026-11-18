@@ -254,7 +254,6 @@ internal class QualcommCaptureBackend(
                 else -> containingRange
             },
             effectiveFps = calibration.effectiveFps(fps),
-            nominalFrameDurationNs = vendorFrameDurationNs,
             detail = "sensorLines=${calibration.sensorLineCount(fps)}, " +
                     "dynamicFlag=$dynamicFpsFlag, " +
                     "vendorFrameOverride=$useFrameDurationOverride, " +

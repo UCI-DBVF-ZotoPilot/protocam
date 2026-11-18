@@ -8,7 +8,6 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.util.Range
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
 /** How closely the output cadence represents physical sensor exposures. */
 internal enum class CadenceGuarantee {
@@ -57,8 +56,6 @@ internal data class HighSpeedCapturePlan(
     val requestFpsRange: Range<Int>,
     val sessionFpsRange: Range<Int>,
     val effectiveFps: Double,
-    /** Nominal sensor frame duration for diagnostics that set it explicitly. */
-    val nominalFrameDurationNs: Long,
     /** Loggable backend-specific detail; never interpreted by common code. */
     val detail: String = "",
     /** Opaque backend state carried to the request hooks. */
@@ -238,14 +235,8 @@ internal object PublicCamera2Backend : CaptureBackend {
         return HighSpeedCapturePlan(
             requestFpsRange = fixedRange,
             sessionFpsRange = fixedRange,
-            effectiveFps = fps.toDouble(),
-            nominalFrameDurationNs = nominalFrameDurationNs(fps)
+            effectiveFps = fps.toDouble()
         )
-    }
-
-    fun nominalFrameDurationNs(fps: Int): Long {
-        require(fps > 0) { "FPS must be positive" }
-        return (1e9 / fps).roundToLong()
     }
 
     private fun exactAdvertisedFrameRates(

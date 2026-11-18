@@ -28,64 +28,20 @@ internal data class OutputSpec(
     }
 }
 
-/** Public-Camera2 experiment switches driven by launch extras. */
-internal data class ExperimentOptions(
-    val privateReader: Boolean = false,
-    val nativeReader: Boolean = false,
-    val keepResultCallback: Boolean = false,
-    val aeLock: Boolean = false,
-    val antibandingOff: Boolean = false,
-    val manualAe: Boolean = false,
-    val requestBatchSize: Int = 0,
-    val minimalRealtimeControls: Boolean = false,
-    /** Seconds of continuous measurement before a QUAL_RESULT line; 0 = off. */
+/** Automation switches driven by launch extras (used by the scripts in `tools`). */
+internal data class RunOptions(
+    /** Keep per-frame sensor results and emit a `QUAL kind=result` line after this long; 0 = off. */
     val qualifySeconds: Int = 0,
     /** Start a take automatically once ready and stop it after this long; 0 = off. */
     val autoRecordSeconds: Int = 0,
     /** Take a photo this many seconds after capture is ready; 0 = off. */
-    val autoPhotoAtSeconds: Int = 0,
-    /**
-     * Experiment: low-priority spinning threads that keep the SoC out of
-     * deep idle while capturing. Used to test whether CPU idle-exit latency
-     * causes sensor frame skips; costs power, so it is never a default.
-     */
-    val cpuKeepAliveThreads: Int = 0,
-    /** Experiment: CONTROL_AE_EXPOSURE_COMPENSATION in device steps; null = untouched. */
-    val aeCompensationSteps: Int? = null
+    val autoPhotoAtSeconds: Int = 0
 ) {
     companion object {
-        const val EXTRA_PRIVATE_READER = "private_reader"
-        const val EXTRA_NATIVE_READER = "native_reader"
-        const val EXTRA_KEEP_RESULT_CALLBACK = "keep_result_callback"
-        const val EXTRA_AE_LOCK = "ae_lock"
-        const val EXTRA_ANTIBANDING_OFF = "antibanding_off"
-        const val EXTRA_MANUAL_AE = "manual_ae"
-        const val EXTRA_REQUEST_BATCH_SIZE = "request_batch_size"
-        const val EXTRA_MINIMAL_REALTIME_CONTROLS = "minimal_realtime_controls"
-        const val EXTRA_QUALIFY_SECONDS = "qualify_seconds"
-        const val EXTRA_AUTO_RECORD_SECONDS = "auto_record_seconds"
-        const val EXTRA_AUTO_PHOTO_AT_SECONDS = "auto_photo_at_seconds"
-        const val EXTRA_CPU_KEEPALIVE_THREADS = "cpu_keepalive_threads"
-        const val EXTRA_AE_COMPENSATION = "ae_compensation"
-
-        fun from(extras: ExperimentExtras) = ExperimentOptions(
-            privateReader = extras.boolean(EXTRA_PRIVATE_READER, false),
-            nativeReader = extras.boolean(EXTRA_NATIVE_READER, false),
-            keepResultCallback = extras.boolean(EXTRA_KEEP_RESULT_CALLBACK, false),
-            aeLock = extras.boolean(EXTRA_AE_LOCK, false),
-            antibandingOff = extras.boolean(EXTRA_ANTIBANDING_OFF, false),
-            manualAe = extras.boolean(EXTRA_MANUAL_AE, false),
-            requestBatchSize = extras.int(EXTRA_REQUEST_BATCH_SIZE, 0),
-            minimalRealtimeControls = extras.boolean(EXTRA_MINIMAL_REALTIME_CONTROLS, false),
-            qualifySeconds = extras.int(EXTRA_QUALIFY_SECONDS, 0).coerceAtLeast(0),
-            autoRecordSeconds = extras.int(EXTRA_AUTO_RECORD_SECONDS, 0).coerceAtLeast(0),
-            autoPhotoAtSeconds = extras.int(EXTRA_AUTO_PHOTO_AT_SECONDS, 0).coerceAtLeast(0),
-            cpuKeepAliveThreads = extras.int(EXTRA_CPU_KEEPALIVE_THREADS, 0).coerceIn(0, 8),
-            aeCompensationSteps = if (extras.has(EXTRA_AE_COMPENSATION)) {
-                extras.int(EXTRA_AE_COMPENSATION, 0)
-            } else {
-                null
-            }
+        fun from(extras: ExperimentExtras) = RunOptions(
+            qualifySeconds = extras.int("qualify_seconds", 0).coerceAtLeast(0),
+            autoRecordSeconds = extras.int("auto_record_seconds", 0).coerceAtLeast(0),
+            autoPhotoAtSeconds = extras.int("auto_photo_at_seconds", 0).coerceAtLeast(0)
         )
     }
 }
@@ -98,14 +54,13 @@ internal data class CaptureConfig(
     val sourceResolution: CaptureResolution,
     val output: OutputSpec,
     val cadence: CadenceDescription,
-    val options: ExperimentOptions,
+    val options: RunOptions,
     val extras: ExperimentExtras,
     /** True when the mode came from explicit overrides; disables auto-fallback. */
     val explicitMode: Boolean = false
 ) {
     val usesGpu: Boolean
-        get() = !options.privateReader && !options.nativeReader &&
-                output.requiresGpu(sourceResolution)
+        get() = output.requiresGpu(sourceResolution)
 
     val pipelineLabel: String
         get() = if (usesGpu) "gpu" else "direct"

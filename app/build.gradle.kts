@@ -4,7 +4,6 @@ plugins {
 
 android {
     namespace = "com.sam6fa50.protocam"
-    ndkVersion = "30.0.16248370"
     compileSdk {
         version = release(37)
     }
@@ -15,10 +14,6 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
-
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
 
     flavorDimensions += "distribution"
@@ -44,11 +39,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-    }
-    externalNativeBuild {
-        ndkBuild {
-            path = file("src/main/cpp/Android.mk")
-        }
     }
 }
 

@@ -29,8 +29,8 @@ battery; the Pixel 8 was never connected.
 - Workspace `%USERPROFILE%\AndroidStudioProjects\ProtoCam`, Windows/PowerShell.
 - JBR `%USERPROFILE%\AppData\Local\Programs\Android Studio\jbr`
 - ADB `%USERPROFILE%\AppData\Local\Android\Sdk\platform-tools\adb.exe`
-- NDK `30.0.16248370`; compile/target SDK 37; min SDK 36; AGP 9.5.1 with
-  built-in Kotlin.
+- No native code (no NDK needed); compile/target SDK 37; min SDK 36; AGP 9.5.1
+  with built-in Kotlin.
 - Python (only used for ad-hoc analysis): `C:\Espressif\tools\python\python.exe`.
 
 Build gate:
@@ -85,7 +85,7 @@ Common, `app/src/main`:
 | `VideoRecorder.kt`, `EncoderCapabilities.kt`, `Mp4Verifier.kt` | Encoder/muxer with orientation hint and file tags; cached codec limits; read-back verification. |
 | `CadenceMeter.kt`, `CaptureMeasurement.kt`, `GeometryProbe.kt`, `DeviceStateProbe.kt` | Measurement. |
 | `SessionResources.kt` | Release order after the device closes: GPU pipeline → recorder → preview surface → readers. |
-| `PhotoSaver.kt`, `MediaNames.kt`, `experimental/nativecapture`, `cpp/` | Storage and file names; retained JNI reader prototype. |
+| `PhotoSaver.kt`, `MediaNames.kt` | Photo storage; shared media file names. |
 
 Lab, `app/src/lab`: `QualcommCaptureBackend.kt` (vendor tags, lab extras, the
 only hidden-API call), `FrameRateCalibration.kt`,

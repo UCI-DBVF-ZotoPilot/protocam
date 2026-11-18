@@ -1,9 +1,7 @@
 package com.sam6fa50.protocam
 
 import android.content.Context
-import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
-import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -15,18 +13,14 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.ImageReader
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.os.Process
 import android.util.Log
 import android.view.Surface
-import com.sam6fa50.protocam.experimental.nativecapture.NativeTimingReader
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Camera device and capture-session lifecycle for one [CaptureConfig].
@@ -36,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * callbacks run on [encoderHandler]; the GPU stage owns its own thread.
  *
  * Close order: capture session -> camera device -> (after `onClosed`)
- * GPU pipeline -> recorder -> preview surface -> readers. See
+ * GPU pipeline -> recorder -> preview surface. See
  * [SessionResources].
  *
  * Bounded waits: opening, session configuration, first results, and closing
@@ -82,8 +76,6 @@ internal class CameraSessionController(
         private const val CLOSE_WATCHDOG_MS = 5_000L
         private const val PROGRESS_INTERVAL_MS = 10_000L
         private const val STARTUP_FAILURE_LIMIT = 30L
-        private const val REQUEST_EXPOSURE_NS = 4_000_000L
-        private const val REQUEST_ISO = 200
     }
 
     private enum class CameraState { CLOSED, OPENING, OPEN, CLOSING }
@@ -514,9 +506,8 @@ internal class CameraSessionController(
         Log.d(
             TAG,
             ("> Frame-rate plan: ${cfg.modeTag()}, effectiveExact=%.6f, " +
-                    "nominalDurationNs=%d, requestRange=%s, sessionRange=%s, %s").format(
+                    "requestRange=%s, sessionRange=%s, %s").format(
                 plan.effectiveFps,
-                plan.nominalFrameDurationNs,
                 plan.requestFpsRange,
                 plan.sessionFpsRange,
                 plan.detail
@@ -527,7 +518,6 @@ internal class CameraSessionController(
         val previewTexture = requireNotNull(listener.previewTexture()) {
             "High-speed preview SurfaceTexture is unavailable"
         }
-        val options = cfg.options
         val sessionOutputs: List<Surface>
         val requestTargets: List<Surface>
         if (cfg.usesGpu) {
@@ -553,20 +543,9 @@ internal class CameraSessionController(
             resources.register(ReleaseStage.PREVIEW_SURFACE, "preview-surface") {
                 preview.release()
             }
-            val sink = when {
-                options.nativeReader -> createNativeTimingReader(source, fps)
-                options.privateReader -> createPrivateTimingReader(source, fps)
-                else -> createVideoRecorder(source, fps, plan.effectiveFps).inputSurface
-            }
-            val includePreviewTarget = !options.nativeReader && !options.privateReader
-            sessionOutputs = buildList {
-                if (includePreviewTarget) add(preview)
-                add(sink)
-            }
-            requestTargets = buildList {
-                add(sink)
-                if (includePreviewTarget) add(preview)
-            }
+            val encoder = createVideoRecorder(source, fps, plan.effectiveFps).inputSurface
+            sessionOutputs = listOf(preview, encoder)
+            requestTargets = listOf(encoder, preview)
         }
 
         val generation = sessionGeneration
@@ -638,8 +617,6 @@ internal class CameraSessionController(
             CameraDevice.TEMPLATE_RECORD
         ).apply {
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.sessionFpsRange)
-            if (options.manualAe) applyManualExposure(plan)
-            if (options.minimalRealtimeControls) applyMinimalRealtimeControls()
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
         configuration.setSessionParameters(startupRequest)
@@ -666,44 +643,17 @@ internal class CameraSessionController(
         val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
             requestTargets.forEach(::addTarget)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.requestFpsRange)
-            if (options.manualAe) applyManualExposure(plan)
-            if (options.minimalRealtimeControls) applyMinimalRealtimeControls()
-            if (options.aeLock) {
-                set(CaptureRequest.CONTROL_AE_LOCK, true)
-            }
-            options.aeCompensationSteps?.let { steps ->
-                val range = characteristics.get(
-                    CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE
-                )
-                val clamped = range?.clamp(steps) ?: steps
-                set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clamped)
-                Log.w(TAG, "> Experiment: AE compensation $clamped steps (range=$range)")
-            }
-            if (options.antibandingOff) {
-                set(
-                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF
-                )
-            }
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
-        if (options.cpuKeepAliveThreads > 0) startCpuKeepAlive(options.cpuKeepAliveThreads)
-        val generatedRequestList = session.createHighSpeedRequestList(request)
-        cfg.backend.finalizeGeneratedRequests(session, generatedRequestList, plan)
-        val requestList = if (options.requestBatchSize > 0) {
-            List(options.requestBatchSize) { generatedRequestList[it % generatedRequestList.size] }
-        } else {
-            generatedRequestList
-        }
-        val keepCallback = options.keepResultCallback || options.qualifySeconds > 0
+        val requestList = session.createHighSpeedRequestList(request)
+        cfg.backend.finalizeGeneratedRequests(session, requestList, plan)
+        // Qualification runs need per-frame sensor results for the whole run.
+        val keepCallback = options.qualifySeconds > 0
         Log.d(
             TAG,
             "> Requested constrained high speed: ${cfg.modeTag()}, " +
                     "requestRange=${plan.requestFpsRange}, sessionRange=${plan.sessionFpsRange}, " +
-                    "manualAe=${options.manualAe}, " +
-                    "minimalRealtimeControls=${options.minimalRealtimeControls}, " +
-                    "generatedBatch=${generatedRequestList.size}, " +
-                    "requestBatch=${requestList.size}, keepResultCallback=$keepCallback, " +
+                    "batch=${requestList.size}, keepResultCallback=$keepCallback, " +
                     "targets=${requestTargets.size}, ${plan.detail}"
         )
 
@@ -733,12 +683,6 @@ internal class CameraSessionController(
                         durationMs = sessionMeasurement.elapsedMs,
                         intervals = summary.intervals
                     )
-                }
-                if (atPlannedCadence && gpuPipeline == null && videoRecorder == null) {
-                    // Reader-only diagnostics have no encoder cadence to show.
-                    val measured = sessionMeasurement.lastWindowFps
-                    val missing = sessionMeasurement.sensorSummary().missingSlots
-                    mainHandler.post { listener.onMeasuredCadence(measured, missing) }
                 }
             }
 
@@ -1044,97 +988,5 @@ internal class CameraSessionController(
                 }
             }
         }
-    }
-
-    /** Experiment only; see [ExperimentOptions.cpuKeepAliveThreads]. */
-    private fun startCpuKeepAlive(threadCount: Int) {
-        val running = AtomicBoolean(true)
-        repeat(threadCount) { index ->
-            Thread({
-                Process.setThreadPriority(Process.THREAD_PRIORITY_LOWEST)
-                while (running.get()) Thread.onSpinWait()
-            }, "ProtoCam-KeepAlive-$index").start()
-        }
-        resources.register(ReleaseStage.READERS, "cpu-keepalive") { running.set(false) }
-        Log.w(TAG, "> Experiment: $threadCount CPU keep-alive thread(s) running")
-    }
-
-    private fun createPrivateTimingReader(source: CaptureResolution, fps: Int): Surface {
-        val reader = ImageReader.Builder(source.width, source.height)
-            .setImageFormat(ImageFormat.PRIVATE)
-            .setMaxImages(32)
-            .setUsage(
-                HardwareBuffer.USAGE_VIDEO_ENCODE or
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-            )
-            .build()
-        val meter = CadenceMeter(1e9 / fps, fps)
-        reader.setOnImageAvailableListener({ available ->
-            try {
-                while (true) {
-                    val image = available.acquireNextImage() ?: break
-                    image.use {
-                        val window = meter.add(image.timestamp)
-                        if (window != null) {
-                            Log.d(
-                                TAG,
-                                ("> PRIVATE delivery FPS=%.3f, timestamp delta=[%d,%d] ns")
-                                    .format(window.fps, window.minDeltaNs, window.maxDeltaNs)
-                            )
-                        }
-                    }
-                }
-            } catch (e: IllegalStateException) {
-                Log.d(TAG, "> PRIVATE timing reader stopping: ${e.message}")
-            }
-        }, imageHandler)
-        resources.register(ReleaseStage.READERS, "private-reader") {
-            reader.setOnImageAvailableListener(null, null)
-            reader.close()
-        }
-        return reader.surface
-    }
-
-    private fun createNativeTimingReader(source: CaptureResolution, fps: Int): Surface {
-        val surface = requireNotNull(
-            NativeTimingReader.create(source.width, source.height, 32, fps)
-        ) { "Unable to create native PRIVATE AImageReader" }
-        resources.register(ReleaseStage.READERS, "native-reader") {
-            surface.release()
-            NativeTimingReader.release()
-        }
-        Log.d(TAG, "> Created JNI PRIVATE timing reader")
-        return surface
-    }
-
-    private fun CaptureRequest.Builder.applyManualExposure(plan: HighSpeedCapturePlan) {
-        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-        set(CaptureRequest.SENSOR_EXPOSURE_TIME, REQUEST_EXPOSURE_NS)
-        set(CaptureRequest.SENSOR_SENSITIVITY, REQUEST_ISO)
-        set(CaptureRequest.SENSOR_FRAME_DURATION, plan.nominalFrameDurationNs)
-    }
-
-    /**
-     * Strips optional realtime algorithms from an experimental request so AF,
-     * stabilization, and statistics work cannot trigger a sensor/ISP cadence
-     * correction. Unsupported controls are harmlessly ignored by the HAL.
-     */
-    private fun CaptureRequest.Builder.applyMinimalRealtimeControls() {
-        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-        set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
-        set(
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-        )
-        set(
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-        )
-        set(
-            CaptureRequest.STATISTICS_FACE_DETECT_MODE,
-            CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
-        )
-        set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
-        set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
     }
 }

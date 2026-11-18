@@ -51,7 +51,7 @@ import java.util.concurrent.Executors
  * `capture_width`/`capture_height` (camera *source* size),
  * `output_width`/`output_height`/`output_rotation`/`output_mirror`/
  * `output_scale`/`output_effect`/`test_pattern`/`force_gpu` (GPU *output*),
- * `rescan_modes`, `dump_qualification`, plus [ExperimentOptions].
+ * `rescan_modes`, `dump_qualification`, plus [RunOptions].
  */
 class MainActivity : AppCompatActivity() {
 
@@ -113,7 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var qualificationStore: CaptureQualificationStore
     private lateinit var controller: CameraSessionController
     private lateinit var extras: ExperimentExtras
-    private lateinit var options: ExperimentOptions
+    private lateinit var options: RunOptions
 
     private var backend: CaptureBackend? = null
     private var catalog: ModeCatalog? = null
@@ -185,7 +185,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         manager = getSystemService(CameraManager::class.java)
         extras = IntentExperimentExtras(intent)
-        options = ExperimentOptions.from(extras)
+        options = RunOptions.from(extras)
         qualificationStore = CaptureQualificationStore.create(this)
         if (extras.boolean(EXTRA_RESCAN_MODES, false)) {
             qualificationStore.clear()
@@ -276,7 +276,7 @@ class MainActivity : AppCompatActivity() {
         }
         setIntent(intent)
         extras = IntentExperimentExtras(intent)
-        options = ExperimentOptions.from(extras)
+        options = RunOptions.from(extras)
         autoRecordDone = false
         autoPhotoDone = false
         applyTestOrientation()

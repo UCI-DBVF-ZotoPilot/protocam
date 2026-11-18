@@ -13,10 +13,7 @@ internal enum class ReleaseStage {
     RECORDER,
 
     /** Camera-facing preview Surface wrapper. */
-    PREVIEW_SURFACE,
-
-    /** ImageReader / native reader timing sinks and diagnostics. */
-    READERS
+    PREVIEW_SURFACE
 }
 
 /**

@@ -3,7 +3,8 @@
 Scope: every Kotlin source in `main`, `lab`, `play`, `test`, `testLab`,
 `androidTest`; the native prototype; resources; the manifest; Gradle files;
 and the scripts in `tools\`. Brief: [CLEANUP_AND_ROADMAP_PROMPT.md](CLEANUP_AND_ROADMAP_PROMPT.md).
-Source snapshot taken before any change: `snapshots\pre-cleanup-src.zip`.
+Source snapshot taken before any change: `snapshots\pre-cleanup-src.zip`. Git
+history starts at the baseline commit, which already includes A1.
 
 Risk levels: **none** = pure refactor or removal of unreachable/unused code;
 **low** = changes only logs or diagnostics; **real** = could change what the
@@ -37,7 +38,7 @@ Section B lists no-risk changes, applied in batches.
 | ID | What | Loses | Keeps | Risk | Status |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Remove `DiagnosticSession`/`DiagnosticHost`, `RegularTimingDiagnostic` (`high_speed_fps 0`), lab `QualcommRegularSessionDiagnostic` (`regular_vendor_path`), both `FlavorDiagnostics`, `CameraDiagnostics` (text capability report), `CaptureConfig.diagnostic`, and MainActivity's `regularDiagnosticCameraId` path. | Re-running two negative results (regular session 60 FPS; vendor regular path 29.7 FPS) and the full stream/vendor-key text dump. | `dump_catalog` (legal modes, guarantees, encoder limits). | real (lab only) | done |
-| A2 | Remove experiment switches whose questions are answered: `private_reader`, `native_reader`, `keep_result_callback` (subsumed by `qualify_seconds`), `ae_lock`, `antibanding_off`, `manual_ae`, `minimal_realtime_controls`, `ae_compensation`, `request_batch_size`, `cpu_keepalive_threads`. With `native_reader` goes the JNI `AImageReader` prototype (`experimental/nativecapture`, `cpp/`, `Android.mk`, NDK config); the Play APK currently ships its `.so`. | Re-running the exclusion matrix in `EXPERIMENTS.md` without restoring code from the snapshot. | `qualify_seconds`, `auto_record_seconds`, `auto_photo_at_seconds` (used by `tools\`). | real (lab only) | decision |
+| A2 | Remove experiment switches whose questions are answered: `private_reader`, `native_reader`, `keep_result_callback` (subsumed by `qualify_seconds`), `ae_lock`, `antibanding_off`, `manual_ae`, `minimal_realtime_controls`, `ae_compensation`, `request_batch_size`, `cpu_keepalive_threads`. With `native_reader` goes the JNI `AImageReader` prototype (`experimental/nativecapture`, `cpp/`, `Android.mk`, NDK config); the Play APK currently ships its `.so`. | Re-running the exclusion matrix in `EXPERIMENTS.md` without restoring code from the snapshot. | `qualify_seconds`, `auto_record_seconds`, `auto_photo_at_seconds` (used by `tools\`). | real (lab only) | done |
 | A3 | Remove lab strategies `qualcomm_session_exact` (P1) and `qualcomm_vendor_only` (P2), and the lab sweep extras `dynamic_fps_flag`, `vendor_frame_override`, `vendor_frame_duration_ns`, `force_sensor_mode`, `exact_fps_range`. | Regression re-runs of the two failed strategies and calibration sweeps. | The proven `qualcomm_hidden` sequence, unchanged, including the single hidden-API call. | real (lab only) | decision |
 | A4 | `android:allowBackup="false"` and delete the template `backup_rules.xml` / `data_extraction_rules.xml`. The only app data is the per-device-keyed observation store, which is pointless to restore elsewhere. | Cloud backup of that store. | — | low | decision (optional) |
 
@@ -80,7 +81,7 @@ Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
 | B2.6 | `CaptureModeCatalog.resolutionsFor` (in `CaptureModeCatalog.kt`, alongside `CaptureResolution`) is used only by the lab backend; the name collides with `ModeCatalog` | Move it into the lab backend as a private function; rename the file `CaptureResolution.kt`. Public API only, so no DEX-audit impact. | none | done |
 | B2.7 | `VideoRecorder`: `recommendedBitRate(...)` computed three times in one log line | Compute once. | none | done |
 | B2.8 | `PhotoSaver` and `VideoRecorder` each build `ProtoCam_<time>_<tag>.<ext>` | One `MediaNames.fileName(tag, ext)`. | none | done |
-| B2.9 | `CameraSessionController`: startup request and repeating request repeat the AE range / experiment / backend-settings block | Fold into one builder extension, keeping the call order. Moot for the experiment lines if A2 is taken. | none | pending (waits on A2: folding experiment lines that A2 would delete is wasted work) |
+| B2.9 | `CameraSessionController`: startup request and repeating request repeat the AE range / experiment / backend-settings block | Fold into one builder extension, keeping the call order. Moot for the experiment lines if A2 is taken. | none | done (moot: after A2 only the AE range and backend-settings lines repeat; no helper needed) |
 | B2.10 | `kotlin.math.abs` / `java.util.concurrent.atomic.AtomicBoolean` / `android.os.Process` written fully qualified | Imports. | none | done |
 | B2.11 | Comment in common `CameraSessionController` names "the OnePlus" | Say "the qualified lab phone" (no vendor names in common code). | none | done |
 

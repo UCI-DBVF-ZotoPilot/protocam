@@ -141,7 +141,6 @@ Launch extras (explicit values always win over detection; a second
 | `--ei qualify_seconds <n>` | Keep per-frame sensor results and emit a `QUAL kind=result` line after `n` seconds. |
 | `--ei auto_record_seconds <n>`, `--ei auto_photo_at_seconds <n>` | Automated take / photo. |
 | `--ez rescan_modes true`, `--ez dump_qualification true` | Clear / print stored observations. |
-| `--ez private_reader`, `--ez native_reader`, `--ez keep_result_callback`, `--ez ae_lock`, `--ez antibanding_off`, `--ez manual_ae`, `--ez minimal_realtime_controls`, `--ei ae_compensation`, `--ei request_batch_size`, `--ei cpu_keepalive_threads` | Public-Camera2 experiments. |
 | lab only: `--ef dynamic_fps_flag`, `--ez vendor_frame_override`, `--el vendor_frame_duration_ns`, `--ei force_sensor_mode`, `--ei exact_fps_range` | Qualcomm experiments (owned by the lab backend). |
 
 Scripted runs (logs are written to `test-logs\`):
@@ -177,8 +176,6 @@ Common (`src/main`) — no vendor names, tags, calibration, or hidden access:
 - `gpu/GlTransformPipeline` — the GPU transform stage.
 - `VideoRecorder`, `EncoderCapabilities`, `PhotoSaver`, `MediaNames`,
   `SessionResources`.
-- `experimental/nativecapture` + `cpp/` — retained JNI `AImageReader` timing
-  prototype (diagnostic only).
 
 Lab (`src/lab`): `QualcommCaptureBackend` (the only hidden-API access),
 `FrameRateCalibration`, the lab registry.
