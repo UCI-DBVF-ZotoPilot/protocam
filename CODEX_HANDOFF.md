@@ -310,11 +310,11 @@ state, and the AVC encoder limits.
 
 ## Installed on devices
 
-OnePlus CPH2749: both packages are from the cleaned-up build at commit
-`ac2eb04` (play 57 / lab 61 tests, lint clean, `audit-dex.ps1` PASS),
-installed 2026-11-17 20:20 and smoke-tested with airplane mode on (lab
-100 FPS, Play default, GPU path with photo and take: all passed; see
-`CODE_REVIEW.md`, "Outcome").
+OnePlus CPH2749: both packages are from the Phase 2 Compose UI build at
+commit `4ef28b0` (play 77 / lab 81 tests, lint 0 issues, `audit-dex.ps1`
+PASS), installed 2026-11-17 20:45 and verified with airplane mode on: smoke
+runs and the full orientation matrix passed (see
+`CLEANUP_AND_ROADMAP_PROMPT.md`, Phase 2 status).
 
 - Both packages force-stopped. Global settings are as found
   (`stay_on_while_plugged_in=0`, auto-rotate on); airplane mode was

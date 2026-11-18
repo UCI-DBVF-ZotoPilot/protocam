@@ -87,9 +87,16 @@ device smoke test passed.
 
 ## Phase 2 (current): complete UI refresh
 
-Status (2026-11-17): implemented as specified below; gate clean (play 77 /
-lab 81 tests including 12 Roborazzi renders, lint 0 issues, DEX audit PASS).
-Device smoke test pending the user's consent.
+Status (2026-11-17): **done.** Implemented as specified below (commit
+`4ef28b0`); gate clean (play 77 / lab 81 tests including 12 Roborazzi
+renders, lint 0 issues, DEX audit PASS). Device-verified with airplane mode
+on: lab 100 FPS 0 of 2,487 missing; Play default camera 2 at 120, 0 of 1,188
+missing; GPU path with photo and take correct (only loss: the known
+test-pattern probe stall, 8 GPU-stage frames); the 24-run orientation matrix
+(`test-logs/ui2_orient_matrix.csv`) correct in all four rotations, both
+paths, three source sizes. The preview is now full-bleed (1272x2772 view
+in portrait) and the geometry code adapted with no change. On-screen
+appearance was checked from local renders only (no phone captures).
 
 ### Decisions (user, 2026-11-17)
 
