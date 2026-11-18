@@ -3,6 +3,7 @@ package com.sam6fa50.protocam
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.core.content.edit
 
 /**
  * What is locally known about one camera/backend/source-size/rate mode.
@@ -105,10 +106,10 @@ private class SharedPreferencesPersistence(context: Context) : QualificationPers
         context.getSharedPreferences("capture_mode_qualification_v3", Context.MODE_PRIVATE)
 
     override fun get(key: String): String? = preferences.getString(key, null)
-    override fun put(key: String, value: String) = preferences.edit().putString(key, value).apply()
-    override fun remove(key: String) = preferences.edit().remove(key).apply()
+    override fun put(key: String, value: String) = preferences.edit { putString(key, value) }
+    override fun remove(key: String) = preferences.edit { remove(key) }
     override fun keys(): Set<String> = preferences.all.keys.toSet()
-    override fun clear() = preferences.edit().clear().apply()
+    override fun clear() = preferences.edit { clear() }
 }
 
 /**

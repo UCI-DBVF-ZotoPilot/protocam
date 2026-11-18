@@ -1,0 +1,79 @@
+package com.sam6fa50.protocam
+
+import android.content.Intent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class LaunchRequestTest {
+    @Test
+    fun launcherStartHasNoOverrides() {
+        val request = LaunchRequest.from(Intent())
+        assertNull(request.backendId)
+        assertEquals(ModeRequest(), request.mode)
+        assertNull(request.output)
+        assertNull(request.testOrientation)
+        assertEquals(RunOptions(), request.run)
+        assertFalse(request.fromAutomation)
+    }
+
+    @Test
+    fun parsesModeOutputAndAutomationExtras() {
+        val intent = Intent()
+            .putExtra("capture_backend", "public_camera2")
+            .putExtra("camera_id", "2")
+            .putExtra("high_speed_fps", 100)
+            .putExtra("capture_width", 1920)
+            .putExtra("capture_height", 1080)
+            .putExtra("output_width", 1280)
+            .putExtra("output_height", 800)
+            .putExtra("output_rotation", 90)
+            .putExtra("output_scale", "FIT")
+            .putExtra("output_effect", "mono")
+            .putExtra("test_pattern", true)
+            .putExtra("qualify_seconds", 25)
+            .putExtra("auto_record_seconds", 5)
+            .putExtra("test_orientation", 270)
+        val request = LaunchRequest.from(intent)
+        assertEquals("public_camera2", request.backendId)
+        assertEquals(ModeRequest("2", 100, 1920, 1080), request.mode)
+        val output = requireNotNull(request.output)
+        assertEquals(1280, output.width)
+        assertEquals(800, output.height)
+        assertEquals(90, output.rotationDegrees)
+        assertEquals(ScaleMode.FIT, output.scaleMode)
+        assertEquals(FrameEffect.MONOCHROME, output.effect)
+        assertTrue(output.testPattern)
+        assertEquals(RunOptions(qualifySeconds = 25, autoRecordSeconds = 5), request.run)
+        assertEquals(270, request.testOrientation)
+        assertTrue(request.fromAutomation)
+    }
+
+    @Test
+    fun invalidValuesAreIgnored() {
+        val intent = Intent()
+            .putExtra("output_rotation", 45)
+            .putExtra("test_orientation", 30)
+            .putExtra("capture_width", -5)
+            .putExtra("qualify_seconds", -3)
+        val request = LaunchRequest.from(intent)
+        // An invalid rotation is not an output override on its own.
+        assertNull(request.output)
+        assertNull(request.testOrientation)
+        assertNull(request.mode.width)
+        assertEquals(0, request.run.qualifySeconds)
+    }
+
+    @Test
+    fun explicitZeroFpsIsStillARequest() {
+        // high_speed_fps 0 is no longer a diagnostic; selection reports it as illegal.
+        assertEquals(0, LaunchRequest.from(Intent().putExtra("high_speed_fps", 0)).mode.fps)
+    }
+}

@@ -17,6 +17,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import androidx.core.graphics.createBitmap
 import com.sam6fa50.protocam.Affine2
 import com.sam6fa50.protocam.CadenceMeter
 import com.sam6fa50.protocam.CaptureResolution
@@ -672,8 +673,7 @@ internal class GlTransformPipeline(
             Thread({
                 val bitmap = try {
                     mapped.order(ByteOrder.nativeOrder())
-                    Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
-                        .apply { copyPixelsFromBuffer(mapped) }
+                    createBitmap(outputWidth, outputHeight).apply { copyPixelsFromBuffer(mapped) }
                 } catch (error: Throwable) {
                     Log.e(TAG, "> GPU snapshot copy failed", error)
                     null

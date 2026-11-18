@@ -73,7 +73,9 @@ Common, `app/src/main`:
 
 | File | Role |
 | --- | --- |
-| `MainActivity.kt` | Views only: four selectors, status, photo/record, launch extras, runtime re-selection via `onNewIntent`. |
+| `MainActivity.kt` | Hosts the Compose screen; holds `CameraUiState`; glue to the controller, preview geometry, photo; runtime re-selection via `onNewIntent`. |
+| `ui/CameraScreen.kt`, `ui/CameraUiState.kt`, `ui/Theme.kt` | Stateless Compose UI (HUD, quick-control chips and sheets, capture buttons, settings), pure UI state and HUD formatting. Rendered by `CameraScreenRenderTest` (Roborazzi, `gradlew recordRoborazziPlayDebug`). |
+| `LaunchRequest.kt` | Parses every launch extra (unit-tested). |
 | `CameraSessionController.kt` | Camera/session state machine; open, configure, first-result and close watchdogs; failure classification; `QUAL` evidence; recording hooks. |
 | `CaptureBackend.kt` | Backend contract (`CaptureBackend`, `HighSpeedCapturePlan`, `CadenceDescription`, `BackendSelection`) and `PublicCamera2Backend`. |
 | `CameraModeDetector.kt` | Off-thread, cached enumeration; `ModeCatalog` (the one legal-mode catalog). |

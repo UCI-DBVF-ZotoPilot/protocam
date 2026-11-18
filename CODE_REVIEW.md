@@ -126,8 +126,8 @@ Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
 
 | ID | What | Why later | Phase |
 | --- | --- | --- | --- |
-| C1 | `MainActivity` is still ~1,270 lines: launch-extra parsing, preview geometry, photo capture, and selector binding could each be their own class. | The UI refresh replaces most of this file; restructuring it now would be churn. Phase 2 should start from a launch-request parser and a preview-geometry controller. | 2 |
-| C2 | `photoButton.isEnabled` doubles as the "photo in progress" flag; `uiLayoutReport` exists only because screen captures are off. | Both belong to the UI redesign. | 2 |
+| C1 | `MainActivity` is still ~1,270 lines: launch-extra parsing, preview geometry, photo capture, and selector binding could each be their own class. | The UI refresh replaces most of this file; restructuring it now would be churn. Phase 2 should start from a launch-request parser and a preview-geometry controller. | partly (Phase 2: `LaunchRequest` and all UI state extracted; preview geometry and photo glue still live in `MainActivity`, 1,133 lines) |
+| C2 | `photoButton.isEnabled` doubles as the "photo in progress" flag; `uiLayoutReport` exists only because screen captures are off. | Both belong to the UI redesign. | done (Phase 2: explicit `photoBusy` flag; `uiLayoutReport` replaced by Roborazzi renders) |
 | C3 | `GlTransformPipeline` (900 lines) mixes EGL/session plumbing, the shader, snapshot readback, and the test-pattern probe. | Split when emulation passes are added, so the split follows real requirements (multi-pass, per-pass parameters). | 3 |
 | C4 | GPU path at public 120 FPS gets 60 FPS; GPU-path photo can drop a frame. | Product defects, not cleanup (see `CODEX_HANDOFF.md`). | 3 |
 

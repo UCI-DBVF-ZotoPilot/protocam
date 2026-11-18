@@ -80,11 +80,96 @@ Write the results to `CODE_REVIEW.md` before changing code.
   marked unverified.
 - `README.md` and `CODEX_HANDOFF.md` describe the code as it now is.
 
-## Phase 2 (next): complete UI refresh
+## Phase 1 status
 
-Out of scope for this pass; recorded here so that Phase 1 leaves the UI code
-easy to replace (views thin, logic in testable classes). Requirements still to
-be gathered from the user.
+Done (2026-11-17): see `CODE_REVIEW.md`. Commits `a46a9a4` through `3071884`;
+device smoke test passed.
+
+## Phase 2 (current): complete UI refresh
+
+Status (2026-11-17): implemented as specified below; gate clean (play 77 /
+lab 81 tests including 12 Roborazzi renders, lint 0 issues, DEX audit PASS).
+Device smoke test pending the user's consent.
+
+### Decisions (user, 2026-11-17)
+
+| Topic | Decision |
+| --- | --- |
+| Direction | **Pro camera**: full-bleed viewfinder, prominent shutter/record, a compact rail of quick controls, settings in a bottom sheet. |
+| Telemetry | **Compact HUD, tap to expand.** One line always visible; full detail on tap. Loss is never hidden. |
+| Rotation | **Re-layout per orientation.** No orientation lock; the "never force an orientation" rule stands. |
+| Technology | **Jetpack Compose (Material 3)**, with screens rendered to PNG on the development computer (Roborazzi) for visual review, because phone screen captures are off-limits. |
+
+### Specification (defaults chosen by the agent; the user may redirect)
+
+Layout:
+
+- Dark theme only (a viewfinder app), edge-to-edge, content inside the
+  system-bar and cutout insets.
+- **Portrait:** HUD pill at top-left, settings button at top-right. At the
+  bottom, a row of four quick-control chips (Camera, FPS, Source, Output) above
+  the capture row: Photo button, large Record button, and a balancing spacer.
+- **Landscape (either side):** HUD top-left; chips and capture controls in a
+  vertical rail on the side away from the camera cutout, Record centred.
+- The preview stays a `TextureView` hosted in Compose (`AndroidView`). All
+  existing preview-geometry, GPU-preview, and photo code paths are unchanged.
+
+Quick controls:
+
+- Each chip shows its current value (`Cam 2`, `100 FPS`, `1280×720 ✓`,
+  `→ source`) and opens a bottom sheet listing the legal choices from the one
+  `ModeCatalog`. Rows show qualification markers (`✓`, `✓✓`, `✕?`, `✕`) and
+  the effective rate when it differs from the request (`90 → 90.014`).
+- Chips are disabled while recording, as the spinners are today.
+
+Capture:
+
+- Photo: a white circular button. Briefly disabled while saving.
+- Record: a large red circle, which becomes a rounded red square with an
+  elapsed-time label while recording. Disabled until the recorder is ready.
+- A short confirmation banner after each save ("Saved to Movies/ProtoCam").
+
+HUD:
+
+- Compact line: `measured FPS · guarantee short name · LOST n`, for example
+  `100.000 · exact · LOST 0`. Neutral when clean, amber when `LOST > 0`, red
+  on a mode failure. Before the first window: `…`.
+- Expanded (tap): status headline, backend, camera, `src → out (direct|gpu)`,
+  `req → effective`, measured, guarantee class, `LOST n`, and the cellular
+  hint (`RadioAdvisory`) when it applies. Tap again to collapse.
+
+Settings sheet:
+
+- "Rescan modes" (replaces the long-press on the status panel), plus read-only
+  build info: flavor, backend ID and version.
+
+Behaviour that must not change:
+
+- The launch extras and `onNewIntent` runtime re-selection, automation
+  (`auto_record_seconds`, `auto_photo_at_seconds`), the `QUAL` lines, the
+  qualification store, and the "Photo saved" evidence fields that
+  `tools\orientation-matrix.ps1` reads (`display`, `view`, `appliedGeometry`,
+  plus the photo size and `appliedRotation`).
+
+Structure:
+
+- Move UI state into one immutable `CameraUiState`, held as Compose state by
+  the activity, and the screen into stateless composables
+  (`CameraScreen(state, actions)`), so every state can be rendered in tests.
+- Extract launch-extra parsing into a pure, unit-tested `LaunchRequest`
+  (review item C1). `MainActivity` keeps camera, controller, geometry, and
+  photo glue only.
+- Replace `uiLayoutReport` with Roborazzi renders: portrait and both
+  landscapes; idle, recording, loss, mode failure, and expanded HUD; and each
+  sheet.
+
+Verification:
+
+- Gate as in Phase 1, plus the Roborazzi render task. Renders are reviewed as
+  images on the computer; nothing is captured from the phone.
+- Device smoke test (user consent, ADB commands shown first, airplane mode
+  on): lab 100 FPS with `qualify_seconds`, Play default, GPU path with photo
+  and take, and `tools\orientation-matrix.ps1` with screenshots off.
 
 ## Phase 3 (after): more camera-emulation work
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- The Compose compiler plugin must equal the Kotlin version bundled with
+         AGP (see libs.versions.toml), so newer plugin releases are not usable. -->
+    <issue id="NewerVersionAvailable">
+        <ignore regexp="org.jetbrains.kotlin.plugin.compose" />
+    </issue>
+    <!-- Raised about a dependency's own bundled lint checks; nothing in this
+         project to fix. -->
+    <issue id="ObsoleteLintCustomCheck" severity="ignore" />
+</lint>

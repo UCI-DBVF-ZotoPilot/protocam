@@ -9,7 +9,6 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -19,66 +18,50 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
 import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.Spinner
-import android.widget.TextView
-import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.createBitmap
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
+import com.sam6fa50.protocam.ui.CameraActions
+import com.sam6fa50.protocam.ui.CameraScreen
+import com.sam6fa50.protocam.ui.CameraUiState
+import com.sam6fa50.protocam.ui.ChoiceItem
+import com.sam6fa50.protocam.ui.ControlId
+import com.sam6fa50.protocam.ui.HudFormatter
+import com.sam6fa50.protocam.ui.ProtoCamTheme
+import com.sam6fa50.protocam.ui.QuickControl
 import java.util.concurrent.Executors
 
 /**
- * ProtoCam UI: selectors, status, photo, and record controls.
+ * Hosts the camera screen and glues it to the camera stack.
  *
- * This class owns views only. Mode discovery is [CameraModeDetector] /
+ * The UI is the stateless [CameraScreen], driven by one immutable
+ * [CameraUiState] held here. Mode discovery is [CameraModeDetector] /
  * [ModeCatalog], selection policy is [ModeSelection], camera and session
  * lifecycle is [CameraSessionController], geometry is [PreviewGeometry] /
  * [OutputTransforms], and device mechanics are behind [CaptureBackend].
- *
- * Launch extras (all optional; explicit values always win over detection):
- * `capture_backend`, `camera_id`, `high_speed_fps`,
- * `capture_width`/`capture_height` (camera *source* size),
- * `output_width`/`output_height`/`output_rotation`/`output_mirror`/
- * `output_scale`/`output_effect`/`test_pattern`/`force_gpu` (GPU *output*),
- * `rescan_modes`, `dump_qualification`, plus [RunOptions].
+ * Launch extras are parsed by [LaunchRequest].
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "ProtoCam"
-        private const val EXTRA_CAPTURE_BACKEND = "capture_backend"
-        private const val EXTRA_HIGH_SPEED_FPS = "high_speed_fps"
-        private const val EXTRA_CAMERA_ID = "camera_id"
-        private const val EXTRA_CAPTURE_WIDTH = "capture_width"
-        private const val EXTRA_CAPTURE_HEIGHT = "capture_height"
-        private const val EXTRA_OUTPUT_WIDTH = "output_width"
-        private const val EXTRA_OUTPUT_HEIGHT = "output_height"
-        private const val EXTRA_OUTPUT_ROTATION = "output_rotation"
-        private const val EXTRA_OUTPUT_MIRROR = "output_mirror"
-        private const val EXTRA_OUTPUT_SCALE = "output_scale"
-        private const val EXTRA_OUTPUT_EFFECT = "output_effect"
-        private const val EXTRA_TEST_PATTERN = "test_pattern"
-        private const val EXTRA_FORCE_GPU = "force_gpu"
-        private const val EXTRA_RESCAN_MODES = "rescan_modes"
-        private const val EXTRA_DUMP_QUALIFICATION = "dump_qualification"
-        private const val EXTRA_DUMP_CATALOG = "dump_catalog"
-
-        /** Test-only: pin this activity to a display rotation (0/90/180/270). */
-        private const val EXTRA_TEST_ORIENTATION = "test_orientation"
         private const val MAX_AUTOMATIC_FALLBACKS = 2
 
-        /** Curated encoder output sizes offered by the output selector. */
+        /** Curated encoder output sizes offered by the output control. */
         private val CURATED_OUTPUTS = listOf(
             CaptureResolution(1280, 800),
             CaptureResolution(1280, 720),
@@ -90,7 +73,13 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private data class OutputOption(val label: String, val spec: OutputSpec?)
+    /** One entry of the output control; a null [spec] feeds the encoder directly. */
+    private data class OutputOption(
+        val label: String,
+        val detail: String,
+        val value: String,
+        val spec: OutputSpec?
+    )
 
     private lateinit var manager: CameraManager
     private lateinit var imageThread: HandlerThread
@@ -102,32 +91,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var previewView: TextureView
-    private lateinit var statusView: TextView
-    private lateinit var cameraSelector: Spinner
-    private lateinit var fpsSelector: Spinner
-    private lateinit var resolutionSelector: Spinner
-    private lateinit var outputSelector: Spinner
-    private lateinit var photoButton: Button
-    private lateinit var recordButton: Button
     private lateinit var photoSaver: PhotoSaver
     private lateinit var qualificationStore: CaptureQualificationStore
     private lateinit var controller: CameraSessionController
-    private lateinit var options: RunOptions
+    private lateinit var launch: LaunchRequest
+
+    private var ui by mutableStateOf(CameraUiState())
 
     private var backend: CaptureBackend? = null
     private var catalog: ModeCatalog? = null
     private var choice: ModeChoice? = null
     private var explicitOutput: OutputSpec? = null
     private var selectedOutput: OutputSpec? = null
-    private var outputOptions = emptyList<OutputOption>()
     private var activeConfig: CaptureConfig? = null
 
-    private var suppressSelectionEvents = 0
+    // Choices currently offered by the quick controls, by index.
+    private var cameraIds = emptyList<String>()
+    private var rates = emptyList<Int>()
+    private var resolutions = emptyList<CaptureResolution>()
+    private var outputOptions = emptyList<OutputOption>()
+
+    private var selectorsEnabled = false
     private var recordingRequestedByUser = false
+    private var recordingSinceMs: Long? = null
+    private var finalizingRecording = false
+    private var photoBusy = false
     private var captureReady = false
     private var headline = ""
     private var measuredFps: Double? = null
     private var lostSlots = 0L
+    private var modeFailed = false
+
     /** Null until first read, so the first reading is always logged. */
     private var airplaneModeOn: Boolean? = null
 
@@ -174,7 +168,10 @@ class MainActivity : AppCompatActivity() {
                         "view=${previewView.width}x${previewView.height}"
             )
             // A 180-degree turn changes neither configuration nor view size.
-            previewView.post { applyPreviewGeometry(force = false) }
+            previewView.post {
+                applyPreviewGeometry(force = false)
+                refreshUi()
+            }
         }
     }
 
@@ -183,17 +180,17 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         manager = getSystemService(CameraManager::class.java)
-        options = RunOptions.from(intent)
+        launch = LaunchRequest.from(intent)
         qualificationStore = CaptureQualificationStore.create(this)
-        if (intent.getBooleanExtra(EXTRA_RESCAN_MODES, false)) {
+        if (launch.rescanModes) {
             qualificationStore.clear()
             CameraModeDetector.invalidateCache()
         }
-        if (intent.getBooleanExtra(EXTRA_DUMP_QUALIFICATION, false)) {
+        if (launch.dumpQualification) {
             qualificationStore.dump().forEach { line -> Log.i(TAG, "> QSTORE $line") }
         }
 
-        if (intent.extras?.isEmpty == false) {
+        if (launch.fromAutomation) {
             // Keep an ADB-driven run visible without bypassing or changing
             // the user's lock-screen credentials. Launcher starts are unaffected.
             setShowWhenLocked(true)
@@ -210,16 +207,10 @@ class MainActivity : AppCompatActivity() {
         ).apply { start() }
         encoderHandler = Handler(encoderThread.looper)
 
-        enableEdgeToEdge()
-        setContentView(R.layout.activity_main)
-        previewView = findViewById(R.id.camera_preview)
-        statusView = findViewById(R.id.camera_status)
-        cameraSelector = findViewById(R.id.camera_selector)
-        fpsSelector = findViewById(R.id.fps_selector)
-        resolutionSelector = findViewById(R.id.resolution_selector)
-        outputSelector = findViewById(R.id.output_selector)
-        photoButton = findViewById(R.id.photo_button)
-        recordButton = findViewById(R.id.record_button)
+        previewView = TextureView(this).apply {
+            contentDescription = getString(R.string.camera_preview)
+            surfaceTextureListener = previewSurfaceTextureListener
+        }
         photoSaver = PhotoSaver(this)
         controller = CameraSessionController(
             context = this,
@@ -229,29 +220,30 @@ class MainActivity : AppCompatActivity() {
             qualificationStore = qualificationStore,
             listener = controllerListener
         )
-        previewView.surfaceTextureListener = previewSurfaceTextureListener
-        photoButton.setOnClickListener { capturePhoto() }
-        recordButton.setOnClickListener { toggleRecording() }
-        findViewById<View>(R.id.status_panel).setOnLongClickListener {
-            rescanModes()
-            true
-        }
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { view, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-            insets
-        }
         getSystemService(DisplayManager::class.java)
             .registerDisplayListener(displayListener, Handler(mainLooper))
 
-        setSelectorsEnabled(false)
+        val actions = CameraActions(
+            onSelect = ::onSelect,
+            onPhoto = ::capturePhoto,
+            onRecord = ::toggleRecording,
+            onRescan = ::rescanModes,
+            onBannerShown = { ui = ui.copy(banner = null) }
+        )
+        enableEdgeToEdge()
+        setContent {
+            ProtoCamTheme {
+                CameraScreen(ui, actions) {
+                    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+
         setHeadline(getString(R.string.detecting_modes))
         Log.d(
             TAG,
-            "> Activity created: requestedBackend=${intent.getStringExtra(EXTRA_CAPTURE_BACKEND)}, " +
-                    "options=$options, permission=${hasCameraPermission()}"
+            "> Activity created: requestedBackend=${launch.backendId}, " +
+                    "options=${launch.run}, permission=${hasCameraPermission()}"
         )
         startDetection()
 
@@ -263,26 +255,26 @@ class MainActivity : AppCompatActivity() {
     /**
      * A second `am start` with new extras re-selects camera, rate, source
      * and output at runtime through the same path as the on-screen
-     * selectors, so explicit ADB overrides and switching can be automated.
+     * controls, so explicit ADB overrides and switching can be automated.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (recordingRequestedByUser) {
-            // Same rule as the selectors: locked while a take is recording.
+            // Same rule as the controls: locked while a take is recording.
             Log.w(TAG, "> Ignoring new launch extras while recording")
             return
         }
         setIntent(intent)
-        options = RunOptions.from(intent)
+        launch = LaunchRequest.from(intent)
         autoRecordDone = false
         autoPhotoDone = false
         applyTestOrientation()
         val selectedBackend = backend
-        val requestedBackendId = intent.getStringExtra(EXTRA_CAPTURE_BACKEND)
+        val requestedBackendId = launch.backendId
         if (selectedBackend == null || catalog == null ||
             (requestedBackendId != null && requestedBackendId != selectedBackend.id)
         ) {
-            setSelectorsEnabled(false)
+            selectorsEnabled = false
             setHeadline(getString(R.string.detecting_modes))
             startDetection()
             return
@@ -298,7 +290,7 @@ class MainActivity : AppCompatActivity() {
         // The product never forces an orientation. This extra exists only so
         // automated validation can visit all four display rotations without
         // touching any global rotation setting.
-        when (intent.getIntExtra(EXTRA_TEST_ORIENTATION, -1)) {
+        when (launch.testOrientation) {
             0 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             90 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             180 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
@@ -323,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         val on = DeviceStateProbe.airplaneModeOn(this)
         if (on != airplaneModeOn) Log.d(TAG, "> Airplane mode ${if (on) "on" else "off"}")
         airplaneModeOn = on
-        renderStatus()
+        refreshUi()
     }
 
     override fun onStop() {
@@ -350,7 +342,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Backend selection, metadata enumeration, and codec probing off the UI thread. */
     private fun startDetection() {
-        val requestedBackendId = intent.getStringExtra(EXTRA_CAPTURE_BACKEND)
+        val requestedBackendId = launch.backendId
         val generation = ++detectionGeneration
         // CameraManager queries block while the camera service is stuck.
         // They run off the UI thread; this only keeps the user informed.
@@ -391,11 +383,6 @@ class MainActivity : AppCompatActivity() {
     private fun onCatalogReady(selectedBackend: CaptureBackend, detectedCatalog: ModeCatalog) {
         backend = selectedBackend
         catalog = detectedCatalog
-        val requestedFps = if (intent.hasExtra(EXTRA_HIGH_SPEED_FPS)) {
-            intent.getIntExtra(EXTRA_HIGH_SPEED_FPS, 0)
-        } else {
-            null
-        }
         Log.d(
             TAG,
             "> Mode catalog ready: backend=${selectedBackend.id} v${selectedBackend.version}, " +
@@ -404,26 +391,32 @@ class MainActivity : AppCompatActivity() {
                     "cameras=${detectedCatalog.cameraIds()}, " +
                     "backendPreferredCamera=${detectedCatalog.backendPreferredCameraId}"
         )
+        ui = ui.copy(buildInfo = buildInfo(selectedBackend))
 
-        if (intent.getBooleanExtra(EXTRA_DUMP_CATALOG, false)) dumpCatalog(detectedCatalog)
+        if (launch.dumpCatalog) dumpCatalog(detectedCatalog)
 
-        val request = ModeRequest(
-            cameraId = intent.getStringExtra(EXTRA_CAMERA_ID),
-            fps = requestedFps,
-            width = intent.getIntExtra(EXTRA_CAPTURE_WIDTH, 0).takeIf { it > 0 },
-            height = intent.getIntExtra(EXTRA_CAPTURE_HEIGHT, 0).takeIf { it > 0 }
-        )
-        val initial = ModeSelection.initial(detectedCatalog, request)
+        val initial = ModeSelection.initial(detectedCatalog, launch.mode)
         if (initial == null) {
             setHeadline("No legal high-speed mode for backend ${selectedBackend.id}")
             return
         }
         initial.notes.forEach { note -> Log.w(TAG, "> Mode request adjusted: $note") }
         choice = initial
-        explicitOutput = parseExplicitOutput(initial)
+        explicitOutput = launch.output?.let { request -> resolveOutput(request, initial) }
         selectedOutput = explicitOutput
+        selectorsEnabled = true
         rebuildSelectors()
         applyCaptureConfig()
+    }
+
+    private fun buildInfo(selectedBackend: CaptureBackend): List<String> {
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        return listOf(
+            "$packageName $version",
+            "backend ${selectedBackend.id} v${selectedBackend.version}"
+        )
     }
 
     /** Machine-readable export of the legal-mode catalog for cross-device comparison. */
@@ -459,8 +452,8 @@ class MainActivity : AppCompatActivity() {
         CameraModeDetector.invalidateCache()
         failedThisLaunch.clear()
         automaticFallbacks = 0
-        Toast.makeText(this, R.string.observations_cleared, Toast.LENGTH_SHORT).show()
-        setSelectorsEnabled(false)
+        showBanner(getString(R.string.observations_cleared))
+        selectorsEnabled = false
         setHeadline(getString(R.string.detecting_modes))
         startDetection()
     }
@@ -481,22 +474,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-    private fun parseExplicitOutput(mode: ModeChoice): OutputSpec? {
-        val width = intent.getIntExtra(EXTRA_OUTPUT_WIDTH, 0)
-        val height = intent.getIntExtra(EXTRA_OUTPUT_HEIGHT, 0)
-        val testPattern = intent.getBooleanExtra(EXTRA_TEST_PATTERN, false)
-        val forceGpu = intent.getBooleanExtra(EXTRA_FORCE_GPU, false)
-        val mirror = intent.getBooleanExtra(EXTRA_OUTPUT_MIRROR, false)
-        val effect = when (intent.getStringExtra(EXTRA_OUTPUT_EFFECT)?.lowercase()) {
-            "mono", "monochrome" -> FrameEffect.MONOCHROME
-            else -> FrameEffect.NONE
-        }
-        val rotationExtra = intent.getIntExtra(EXTRA_OUTPUT_ROTATION, -1)
-        val hasAny = width > 0 || height > 0 || testPattern || forceGpu || mirror ||
-                effect != FrameEffect.NONE || rotationExtra >= 0
-        if (!hasAny) return null
-
-        var resolution = if (width > 0 && height > 0) {
+    /** Applies encoder limits and the upright default to an explicit output request. */
+    private fun resolveOutput(request: OutputRequest, mode: ModeChoice): OutputSpec {
+        val width = request.width
+        val height = request.height
+        var resolution = if (width != null && height != null) {
             CaptureResolution(width, height)
         } else {
             mode.resolution
@@ -518,22 +500,15 @@ class MainActivity : AppCompatActivity() {
                 resolution = mode.resolution
             }
         }
-        val rotation = when (rotationExtra) {
-            0, 90, 180, 270 -> rotationExtra
-            else -> defaultOutputRotation(mode.cameraId, resolution)
-        }
         return OutputSpec(
             resolution = resolution,
-            rotationDegrees = rotation,
-            mirror = mirror,
-            scaleMode = if (intent.getStringExtra(EXTRA_OUTPUT_SCALE)?.lowercase() == "fit") {
-                ScaleMode.FIT
-            } else {
-                ScaleMode.CROP
-            },
-            effect = effect,
-            testPattern = testPattern,
-            forceGpu = forceGpu
+            rotationDegrees = request.rotationDegrees
+                ?: defaultOutputRotation(mode.cameraId, resolution),
+            mirror = request.mirror,
+            scaleMode = request.scaleMode,
+            effect = request.effect,
+            testPattern = request.testPattern,
+            forceGpu = request.forceGpu
         )
     }
 
@@ -545,9 +520,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildOutputOptions(mode: ModeChoice): List<OutputOption> = buildList {
-        add(OutputOption("→ source size", null))
+        add(OutputOption("Source size", "direct", "Source", null))
         explicitOutput?.let { spec ->
-            add(OutputOption("→ ${spec.resolution.label}*", spec))
+            add(OutputOption("${spec.resolution.label}*", "GPU · launch", spec.resolution.label, spec))
         }
         CURATED_OUTPUTS
             .filter { output -> output != mode.resolution }
@@ -555,7 +530,9 @@ class MainActivity : AppCompatActivity() {
             .forEach { output ->
                 add(
                     OutputOption(
-                        "→ ${output.label}",
+                        output.label,
+                        "GPU",
+                        output.label,
                         OutputSpec(
                             resolution = output,
                             rotationDegrees = defaultOutputRotation(mode.cameraId, output)
@@ -576,14 +553,14 @@ class MainActivity : AppCompatActivity() {
             sourceResolution = mode.resolution,
             output = selectedOutput ?: OutputSpec.direct(mode.resolution),
             cadence = modes.cadence(mode.cameraId, mode.fps) ?: return,
-            options = options,
+            options = launch.run,
             explicitMode = mode.explicit
         )
         activeConfig = config
         captureReady = false
         measuredFps = null
         lostSlots = 0L
-        updateButtons()
+        modeFailed = false
         setHeadline("Starting…")
         prepareSurfaceForConfig(config)
         controller.applyConfig(config)
@@ -603,53 +580,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ----------------------------------------------------------------- selectors
+    // ---------------------------------------------------------- quick controls
 
+    /** Recomputes the legal choices for the current mode from the one catalog. */
     private fun rebuildSelectors() {
         val modes = catalog ?: return
         val mode = choice ?: return
-        suppressSelectionEvents++
 
-        val cameraIds = modes.cameraIds()
-        bind(
-            cameraSelector,
-            cameraIds.map { cameraId ->
-                val facts = modes.cameras[cameraId]
-                "Cam $cameraId ${facts?.facingLabel.orEmpty()}"
-            },
-            cameraIds.indexOf(mode.cameraId)
-        ) { position ->
-            ModeSelection.afterCameraChange(modes, currentChoice(), cameraIds[position])
-        }
-
-        val rates = modes.frameRates(mode.cameraId)
-        bind(
-            fpsSelector,
-            rates.map { fps ->
-                val cadence = modes.cadence(mode.cameraId, fps)
-                if (cadence != null && !cadence.isExactRequestedRate) {
-                    "$fps → ${"%.3f".format(cadence.effectiveFps)}"
-                } else {
-                    "$fps FPS"
-                }
-            },
-            rates.indexOf(mode.fps)
-        ) { position ->
-            ModeSelection.afterFrameRateChange(modes, currentChoice(), rates[position])
-        }
-
-        val resolutions = modes.resolutions(mode.cameraId, mode.fps)
-        bind(
-            resolutionSelector,
-            resolutions.map { resolution ->
-                val state = modes.mode(mode.cameraId, mode.fps, resolution)?.qualification
-                "${resolution.label}${state?.marker.orEmpty()}"
-            },
-            resolutions.indexOf(mode.resolution)
-        ) { position ->
-            ModeSelection.afterResolutionChange(modes, currentChoice(), resolutions[position])
-        }
-
+        cameraIds = modes.cameraIds()
+        rates = modes.frameRates(mode.cameraId)
+        resolutions = modes.resolutions(mode.cameraId, mode.fps)
         // An output choice survives a source change only while still encodable.
         selectedOutput = selectedOutput?.takeIf { spec ->
             EncoderCapabilities.supports(spec.resolution, mode.fps)
@@ -658,123 +598,116 @@ class MainActivity : AppCompatActivity() {
         val outputIndex = outputOptions.indexOfFirst { it.spec == selectedOutput }
             .coerceAtLeast(0)
         selectedOutput = outputOptions[outputIndex].spec
-        outputSelector.adapter = adapterOf(outputOptions.map(OutputOption::label))
-        outputSelector.setSelection(outputIndex, false)
-        outputSelector.onItemSelectedListener = selectionListener { position ->
-            val spec = outputOptions[position].spec
-            if (spec != selectedOutput && !recordingRequestedByUser) {
-                selectedOutput = spec
-                applyCaptureConfig()
-            }
+
+        val sourceLabel = { resolution: CaptureResolution ->
+            val state = modes.mode(mode.cameraId, mode.fps, resolution)?.qualification
+            "${resolution.label}${state?.marker.orEmpty()}"
         }
-
-        setSelectorsEnabled(!recordingRequestedByUser)
-        cameraSelector.post { suppressSelectionEvents-- }
-    }
-
-    private fun currentChoice(): ModeChoice = requireNotNull(choice)
-
-    private fun bind(
-        spinner: Spinner,
-        labels: List<String>,
-        selectedIndex: Int,
-        onSelected: (Int) -> ModeChoice?
-    ) {
-        spinner.adapter = adapterOf(labels)
-        spinner.setSelection(selectedIndex.coerceAtLeast(0), false)
-        spinner.onItemSelectedListener = selectionListener { position ->
-            val next = onSelected(position)
-            val current = currentChoice()
-            if (next != null && !recordingRequestedByUser &&
-                !next.sameMode(current.cameraId, current.fps, current.resolution)
-            ) {
-                choice = next
-                rebuildSelectors()
-                applyCaptureConfig()
-            }
-        }
-    }
-
-    private fun adapterOf(labels: List<String>) = ArrayAdapter(
-        this,
-        R.layout.spinner_item,
-        labels
-    ).apply {
-        setDropDownViewResource(R.layout.spinner_item)
-    }
-
-    private fun selectionListener(onSelected: (Int) -> Unit) =
-        object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(
-                parent: AdapterView<*>?,
-                view: View?,
-                position: Int,
-                id: Long
-            ) {
-                if (suppressSelectionEvents == 0) onSelected(position)
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
-
-    private fun setSelectorsEnabled(enabled: Boolean) {
-        val available = enabled && catalog != null && choice != null
-        cameraSelector.isEnabled = available
-        fpsSelector.isEnabled = available
-        resolutionSelector.isEnabled = available
-        outputSelector.isEnabled = available
-    }
-
-    private fun updateButtons() {
-        val recorder = captureReady && controller.isRecorderAvailable
-        photoButton.isEnabled = recorder
-        recordButton.isEnabled = recorder
-        recordButton.text = getString(
-            if (recordingRequestedByUser) R.string.stop else R.string.record
+        ui = ui.copy(
+            controls = listOf(
+                QuickControl(
+                    ControlId.CAMERA,
+                    "Cam ${mode.cameraId}",
+                    cameraIds.map { cameraId ->
+                        val facts = modes.cameras[cameraId]
+                        val logical = if (modes.isLogicalMultiCamera(cameraId)) " · logical" else ""
+                        ChoiceItem("Cam $cameraId", "${facts?.facingLabel.orEmpty()}$logical")
+                    },
+                    cameraIds.indexOf(mode.cameraId)
+                ),
+                QuickControl(
+                    ControlId.FPS,
+                    "${mode.fps}",
+                    rates.map { fps ->
+                        val cadence = modes.cadence(mode.cameraId, fps)
+                        val detail = if (cadence != null && !cadence.isExactRequestedRate) {
+                            "→ ${"%.3f".format(cadence.effectiveFps)}"
+                        } else {
+                            null
+                        }
+                        ChoiceItem("$fps", detail)
+                    },
+                    rates.indexOf(mode.fps)
+                ),
+                QuickControl(
+                    ControlId.SOURCE,
+                    sourceLabel(mode.resolution),
+                    resolutions.map { ChoiceItem(sourceLabel(it)) },
+                    resolutions.indexOf(mode.resolution)
+                ),
+                QuickControl(
+                    ControlId.OUTPUT,
+                    outputOptions[outputIndex].value,
+                    outputOptions.map { ChoiceItem(it.label, it.detail) },
+                    outputIndex
+                )
+            )
         )
+        refreshUi()
+    }
+
+    private fun onSelect(id: ControlId, index: Int) {
+        if (recordingRequestedByUser) return
+        if (id == ControlId.OUTPUT) {
+            val option = outputOptions.getOrNull(index) ?: return
+            if (option.spec == selectedOutput) return
+            selectedOutput = option.spec
+        } else {
+            val modes = catalog ?: return
+            val current = choice ?: return
+            val next = when (id) {
+                ControlId.CAMERA -> cameraIds.getOrNull(index)?.let {
+                    ModeSelection.afterCameraChange(modes, current, it)
+                }
+                ControlId.FPS -> rates.getOrNull(index)?.let {
+                    ModeSelection.afterFrameRateChange(modes, current, it)
+                }
+                ControlId.SOURCE -> resolutions.getOrNull(index)?.let {
+                    ModeSelection.afterResolutionChange(modes, current, it)
+                }
+                ControlId.OUTPUT -> null
+            } ?: return
+            if (next.sameMode(current.cameraId, current.fps, current.resolution)) return
+            choice = next
+        }
+        rebuildSelectors()
+        applyCaptureConfig()
     }
 
     // -------------------------------------------------------------------- status
 
     private fun setHeadline(text: String) {
         headline = text
-        renderStatus()
+        refreshUi()
     }
 
-    /**
-     * Every status states backend, camera, source and output resolution,
-     * requested/effective/measured cadence, and the guarantee class.
-     */
-    private fun renderStatus() {
-        val config = activeConfig
-        if (config == null) {
-            statusView.text = headline
-            return
-        }
-        val cadence = config.cadence
-        statusView.text = buildString {
-            append(headline)
-            append('\n')
-            append("${config.backend.id} • cam ${config.cameraId}")
-            append('\n')
-            append(
-                "src ${config.sourceResolution.label} → out " +
-                        "${config.output.resolution.label} (${config.pipelineLabel})"
-            )
-            append('\n')
-            append(
-                "req ${cadence.requestedFps} → ${"%.3f".format(cadence.effectiveFps)} FPS" +
-                        " • meas ${measuredFps?.let { "%.3f".format(it) } ?: "…"}"
-            )
-            // Never let the guarantee label hide observed temporal loss.
-            if (lostSlots > 0L) append(" • LOST $lostSlots")
-            append('\n')
-            append(cadence.guarantee.name)
-            RadioAdvisory.hint(cadence.guarantee, airplaneModeOn == true)?.let { hint ->
-                append('\n')
-                append(hint)
-            }
-        }
+    private fun showBanner(message: String) {
+        ui = ui.copy(banner = message)
+    }
+
+    /** Re-derives everything in [ui] that follows from the activity's fields. */
+    private fun refreshUi() {
+        val recorderReady = captureReady && controller.isRecorderAvailable
+        ui = ui.copy(
+            headline = headline,
+            hud = activeConfig?.let { config ->
+                HudFormatter.hud(
+                    config,
+                    headline,
+                    measuredFps,
+                    lostSlots,
+                    modeFailed,
+                    airplaneModeOn == true
+                )
+            },
+            controlsEnabled = selectorsEnabled && catalog != null && choice != null &&
+                    !recordingRequestedByUser,
+            photoEnabled = recorderReady && !photoBusy,
+            recordEnabled = recorderReady && !finalizingRecording,
+            recording = recordingRequestedByUser,
+            recordingSinceMs = recordingSinceMs,
+            railOnStart = displayRotationDegrees() == 270
+        )
     }
 
     // ------------------------------------------------------------ controller glue
@@ -805,20 +738,20 @@ class MainActivity : AppCompatActivity() {
         override fun onCaptureReady(config: CaptureConfig) {
             captureReady = true
             if (!recordingRequestedByUser) setHeadline(getString(R.string.camera_ready))
-            updateButtons()
+            refreshUi()
             applyPreviewGeometry(force = true)
             runAutomation(config)
         }
 
         override fun onCaptureStopped() {
             captureReady = false
-            updateButtons()
+            refreshUi()
         }
 
         override fun onMeasuredCadence(fps: Double, missingSlots: Long) {
             measuredFps = fps
             lostSlots = missingSlots
-            renderStatus()
+            refreshUi()
         }
 
         override fun onModeFailed(
@@ -826,23 +759,27 @@ class MainActivity : AppCompatActivity() {
             reason: String,
             state: CaptureQualification
         ) {
+            modeFailed = true
             setHeadline("Mode failed: $reason")
             handleModeFailure(config)
         }
 
         override fun onRecordingStarted() {
+            recordingSinceMs = SystemClock.elapsedRealtime()
             setHeadline("Recording")
-            updateButtons()
         }
 
         override fun onRecordingFinished(uri: Uri?) {
             endRecordingUi()
-            setHeadline(if (uri != null) "Saved to Movies/ProtoCam" else "Recording discarded")
+            val message = if (uri != null) "Saved to Movies/ProtoCam" else "Recording discarded"
+            setHeadline(message)
+            showBanner(message)
         }
 
         override fun onRecorderError(message: String) {
             endRecordingUi()
             setHeadline(message)
+            showBanner(message)
         }
     }
 
@@ -890,23 +827,22 @@ class MainActivity : AppCompatActivity() {
     private fun toggleRecording() {
         if (!controller.isRecorderAvailable) return
         if (recordingRequestedByUser) {
+            finalizingRecording = true
             setHeadline("Finalizing…")
-            recordButton.isEnabled = false
             controller.stopRecording()
         } else {
             val config = activeConfig ?: return
             recordingRequestedByUser = true
-            setSelectorsEnabled(false)
             setHeadline("Preparing recording…")
-            updateButtons()
             if (!controller.startRecording(recordingOrientationHint(config))) endRecordingUi()
         }
     }
 
     private fun endRecordingUi() {
         recordingRequestedByUser = false
-        setSelectorsEnabled(true)
-        updateButtons()
+        recordingSinceMs = null
+        finalizingRecording = false
+        refreshUi()
     }
 
     /** Rotation metadata that makes the take play upright as currently held. */
@@ -918,26 +854,27 @@ class MainActivity : AppCompatActivity() {
         (uprightRotation(config.cameraId) - config.output.rotationDegrees + 360) % 360
 
     private fun runAutomation(config: CaptureConfig) {
-        if (options.autoRecordSeconds > 0 && !autoRecordDone) {
+        val run = launch.run
+        if (run.autoRecordSeconds > 0 && !autoRecordDone) {
             autoRecordDone = true
             previewView.postDelayed({
                 if (!destroyed && !recordingRequestedByUser) {
-                    Log.d(TAG, "> Automation: starting ${options.autoRecordSeconds}s take")
+                    Log.d(TAG, "> Automation: starting ${run.autoRecordSeconds}s take")
                     toggleRecording()
                     previewView.postDelayed({
                         if (!destroyed && recordingRequestedByUser) toggleRecording()
-                    }, options.autoRecordSeconds * 1_000L)
+                    }, run.autoRecordSeconds * 1_000L)
                 }
             }, 1_500L)
         }
-        if (options.autoPhotoAtSeconds > 0 && !autoPhotoDone) {
+        if (run.autoPhotoAtSeconds > 0 && !autoPhotoDone) {
             autoPhotoDone = true
             previewView.postDelayed({
                 if (!destroyed) {
                     Log.d(TAG, "> Automation: photo, ${config.modeTag()}")
                     capturePhoto()
                 }
-            }, options.autoPhotoAtSeconds * 1_000L)
+            }, run.autoPhotoAtSeconds * 1_000L)
         }
     }
 
@@ -951,8 +888,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun capturePhoto() {
         val config = activeConfig ?: return
-        if (!previewView.isAvailable || !photoButton.isEnabled) return
-        photoButton.isEnabled = false
+        if (!previewView.isAvailable || photoBusy || !ui.photoEnabled) return
+        photoBusy = true
+        refreshUi()
         val upright = uprightRotation(config.cameraId)
         val evidence = photoEvidence(config)
         val pipeline = controller.gpuPipeline
@@ -974,24 +912,23 @@ class MainActivity : AppCompatActivity() {
         val orientation = lastTextureOrientation ?: TextureOrientation.IDENTITY
         val quarterTurn = orientation.rotationDegrees % 180 == 90
         val source = config.sourceResolution
-        val bitmap = Bitmap.createBitmap(
+        val bitmap = createBitmap(
             if (quarterTurn) source.height else source.width,
-            if (quarterTurn) source.width else source.height,
-            Bitmap.Config.ARGB_8888
+            if (quarterTurn) source.width else source.height
         )
         previewView.getBitmap(bitmap)
         val rotation = (upright - orientation.rotationDegrees + 360) % 360
         imageHandler.post { savePhoto(bitmap, rotation, config, evidence) }
     }
 
-    /** UI-thread snapshot of geometry and layout state for the photo evidence line. */
+    /** UI-thread snapshot of preview geometry for the photo evidence line. */
     private fun photoEvidence(config: CaptureConfig): String =
         "display=${displayRotationDegrees()}, " +
                 "view=${previewView.width}x${previewView.height}, " +
                 "appliedGeometry=${appliedViewWidth}x$appliedViewHeight@" +
                 "$appliedDisplayRotation, " +
                 "previewTransform{${if (config.usesGpu) "gl-fit" else lastTransformLog}}, " +
-                "ui{${uiLayoutReport()}}, measured=${measuredFps ?: "n/a"}"
+                "measured=${measuredFps ?: "n/a"}"
 
     private fun savePhoto(
         bitmap: Bitmap,
@@ -1016,8 +953,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun photoFinished(message: String) {
         if (destroyed) return
+        photoBusy = false
         if (!recordingRequestedByUser) setHeadline(message)
-        updateButtons()
+        showBanner(message)
+        refreshUi()
     }
 
     // ------------------------------------------------------------------ geometry
@@ -1146,31 +1085,6 @@ class MainActivity : AppCompatActivity() {
                         "stMatrix=${stMatrix.joinToString(",") { "%.4f".format(it) }}"
             )
         }
-    }
-
-    /**
-     * Numeric check that the overlays fit the current orientation: both
-     * panels inside the inset-padded root, and not overlapping each other.
-     * Replaces a visual check so no screen capture is required.
-     */
-    private fun uiLayoutReport(): String {
-        val root = findViewById<View>(R.id.main)
-        val status = findViewById<View>(R.id.status_panel)
-        val controls = findViewById<View>(R.id.control_panel)
-        fun bounds(view: View) = Rect(view.left, view.top, view.right, view.bottom)
-        val safe = Rect(
-            root.paddingLeft,
-            root.paddingTop,
-            root.width - root.paddingRight,
-            root.height - root.paddingBottom
-        )
-        val statusBounds = bounds(status)
-        val controlBounds = bounds(controls)
-        val inBounds = safe.contains(statusBounds) && safe.contains(controlBounds)
-        val overlap = Rect.intersects(statusBounds, controlBounds)
-        return "root=${root.width}x${root.height}, safe=${safe.toShortString()}, " +
-                "status=${statusBounds.toShortString()}, " +
-                "controls=${controlBounds.toShortString()}, inBounds=$inBounds, overlap=$overlap"
     }
 
     private fun rememberApplied(width: Int, height: Int, display: Int, gpu: Boolean) {

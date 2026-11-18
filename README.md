@@ -17,27 +17,37 @@ an unadvertised cadence.
 
 ## Using the app
 
-- **Camera / frame rate / source / output selectors.** All four are built
-  from one detected mode catalog. *Source* is a real camera mode the backend
-  can legally drive. *Output* is the encoded size: "→ source size" feeds the
-  camera straight into the encoder; any other choice routes through the GPU
-  transform stage.
+The UI is Jetpack Compose (Material 3, dark): a full-bleed viewfinder with a
+compact cadence HUD, four quick-control chips, and the capture buttons. In
+portrait the chips and buttons sit at the bottom; in landscape they form a rail
+on the side away from the camera cutout.
+
+- **HUD (top-left).** One line, always visible: measured FPS · guarantee ·
+  `LOST n` (for example `100.000 · exact · LOST 0`). It turns amber when any
+  slot is lost and red when a mode fails. Tap it for the full detail: status,
+  backend, camera, source → output (`direct`/`gpu`), requested → effective,
+  measured, guarantee class, `LOST n`, and on calibrated rates (lab build)
+  "Cellular on: brief frame loss possible (airplane mode avoids it)" while
+  airplane mode is off. `QUAL` log lines record `airplaneMode=on|off`.
+- **Camera / FPS / Source / Output chips.** Each opens a sheet of the legal
+  choices from one detected mode catalog. *Source* is a real camera mode the
+  backend can legally drive. *Output* is the encoded size: "Source size" feeds
+  the camera straight into the encoder; any other choice routes through the GPU
+  transform stage. FPS rows show the effective rate when it differs
+  (`90 → 90.014`).
 - Source entries carry a local observation marker: none = advertised only,
   `✓` = smoke-working (frames arrived at the planned cadence for about a
   second), `✓✓` = temporally qualified (≥ 10,000 intervals with zero loss),
   `✕?` / `✕` = transient / reproducible failure.
-- **Photo** saves an interruption-free JPEG to `Pictures/ProtoCam`.
-  **Record / Stop** writes H.264/MP4 to `Movies/ProtoCam`. File names state
-  the source size, output size, and rate, e.g.
-  `ProtoCam_<time>_src1920x1080_out1280x800_100fps.mp4`.
-- All selectors are locked while a take is recording.
-- The status panel always shows backend, camera, source → output (and
-  `direct`/`gpu`), requested → effective FPS, measured FPS, the cadence
-  guarantee class, and `LOST n` if any temporal slot was observed missing.
-- On calibrated rates (lab build) the status panel adds "Cellular on: brief
-  frame loss possible (airplane mode avoids it)" while airplane mode is off.
-  `QUAL` log lines record `airplaneMode=on|off`.
-- Long-press the status panel to forget local mode observations and rescan.
+- **Photo** (white button) saves an interruption-free JPEG to
+  `Pictures/ProtoCam`. **Record** (red button; a square with a timer while
+  recording) writes H.264/MP4 to `Movies/ProtoCam`. File names state the source
+  size, output size, and rate, e.g.
+  `ProtoCam_<time>_src1920x1080_out1280x800_100fps.mp4`. A short banner
+  confirms each save.
+- All chips are locked while a take is recording.
+- **Settings** (gear): "Rescan modes" forgets local mode observations and
+  detects again; the sheet also shows the package, version, and backend.
 
 Photos are snapshots of the video stream (the full source frame on the direct
 path, the exact output frame on the GPU path). They are **not** RAW or
@@ -129,6 +139,13 @@ $env:JAVA_HOME = '%USERPROFILE%\AppData\Local\Programs\Android Studio\jbr'
 powershell -ExecutionPolicy Bypass -File tools\audit-dex.ps1
 ```
 
+Render every UI state (portrait and landscape, idle, recording, loss,
+failure, sheets) to `app\build\roborazzi\` for review, without the phone:
+
+```powershell
+.\gradlew.bat recordRoborazziPlayDebug
+```
+
 Launch extras (explicit values always win over detection; a second
 `am start` re-selects at runtime):
 
@@ -158,7 +175,12 @@ powershell -ExecutionPolicy Bypass -File tools\summarize-runs.ps1 -Pattern 'cad_
 
 Common (`src/main`) — no vendor names, tags, calibration, or hidden access:
 
-- `MainActivity` — views only: selectors, status, photo/record buttons.
+- `MainActivity` — hosts the Compose screen and glues it to the camera stack
+  (controller, preview geometry, photo).
+- `ui/` — `CameraScreen` (stateless composables), `CameraUiState` and
+  `HudFormatter` (pure), `Theme`. Every screen state is rendered to PNG on the
+  development computer by `CameraScreenRenderTest` (Roborazzi).
+- `LaunchRequest` — every launch extra, parsed in one place.
 - `CameraSessionController` — camera/session state machine, watchdogs, close
   order, qualification evidence.
 - `CaptureBackend` / `PublicCamera2Backend` — the backend contract (capabilities
