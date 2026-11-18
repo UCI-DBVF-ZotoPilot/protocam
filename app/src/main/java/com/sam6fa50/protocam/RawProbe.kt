@@ -150,6 +150,7 @@ internal class RawProbe(
     private companion object {
         const val TAG = "ProtoCam"
         const val STATS_SAMPLES = 3
+        const val RECORD_DRAIN_MS = 300L
         val VENDOR_RESULT_KEYS = listOf(
             "com.qti.chi.rawcbinfo.IdealRaw",
             "com.qti.chi.rawcbinfo.RawSize",
@@ -602,17 +603,31 @@ internal class RawProbe(
             val elapsedS = (System.nanoTime() - startNs) / 1e9
             val due = statsTaken < STATS_SAMPLES &&
                     elapsedS >= (statsTaken + 1) * request.seconds / (STATS_SAMPLES + 1.0)
-            if (due && layout != null && RawFormats.bitsPerPixel(frame.format) > 0 && frame.planes.isNotEmpty()) {
+            // RAW_PRIVATE whose plane is exactly packed-RAW10 sized is decoded as RAW10
+            // (labelled asRaw10): a check of the guess without copying footage off the phone.
+            val privateAsRaw10 = frame.format == ImageFormat.RAW_PRIVATE && frame.planes.isNotEmpty() &&
+                    frame.planes[0].buffer.remaining().toLong() == frame.width.toLong() * frame.height * 10 / 8
+            if (due && layout != null && frame.planes.isNotEmpty() &&
+                (RawFormats.bitsPerPixel(frame.format) > 0 || privateAsRaw10)
+            ) {
                 statsTaken++
                 val sample = statsTaken
                 val plane = frame.planes[0]
                 val copy = ByteBuffer.allocateDirect(plane.buffer.remaining()).order(ByteOrder.LITTLE_ENDIAN)
                 copy.put(plane.buffer.duplicate()).flip()
-                val shape = FrameShape(frame.format, frame.width, frame.height, plane.rowStride, plane.pixelStride, ts)
+                val shape = if (privateAsRaw10) {
+                    FrameShape(ImageFormat.RAW10, frame.width, frame.height, frame.width * 10 / 8, 0, ts)
+                } else {
+                    FrameShape(frame.format, frame.width, frame.height, plane.rowStride, plane.pixelStride, ts)
+                }
                 statsExecutor.execute {
                     val stats = statsOf(copy, shape)
                     lastStats = stats
-                    Log.i(TAG, "> RAW kind=stats sample=$sample t=${"%.2f".format(elapsedS)}s ${stats.compact()}")
+                    Log.i(
+                        TAG,
+                        "> RAW kind=stats sample=$sample t=${"%.2f".format(elapsedS)}s " +
+                                (if (privateAsRaw10) "asRaw10 " else "") + stats.compact()
+                    )
                     if (request.saveDng && dngPath == null && shape.format == ImageFormat.RAW_SENSOR) {
                         saveDng(copy, shape)
                     }
@@ -675,7 +690,27 @@ internal class RawProbe(
         }.onFailure { error -> Log.w(TAG, "> RAW DNG write failed: ${error.message}") }
     }
 
+    private var draining = false
+
+    /**
+     * Ends the probe. A recording run first stops the repeating burst and
+     * waits [RECORD_DRAIN_MS] so in-flight frames and their results (the
+     * last frames' metadata) arrive before the camera closes.
+     */
     private fun finish(error: String?, summary: String? = null) {
+        if (finished) return
+        val clean = error == null && summary == null
+        if (clean && recorder != null && session != null && !draining) {
+            draining = true
+            runCatching { session?.stopRepeating() }
+            handler.postDelayed({ completeFinish(null, null) }, RECORD_DRAIN_MS)
+            return
+        }
+        if (draining && clean) return
+        completeFinish(error, summary)
+    }
+
+    private fun completeFinish(error: String?, summary: String?) {
         if (finished) return
         finished = true
         statsExecutor.shutdown()

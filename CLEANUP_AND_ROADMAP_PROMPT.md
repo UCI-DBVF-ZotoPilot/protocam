@@ -730,8 +730,7 @@ the routes listed.
       wrapping, `mSurfaceSet` target add), with `ExactRangeMutation` used
       via `QualcommCaptureBackend.finalizeGeneratedRequests`.
 
-  - **RAW10 pipeline hardened (2026-11-18; code done and unit-tested, not yet
-    run on the phone).**
+  - **RAW10 pipeline hardened (2026-11-18; device-checked, results below).**
 
     Recorder (`RawSequenceRecorder`):
     - Every image is copied into a preallocated direct buffer and released
@@ -744,7 +743,12 @@ the routes listed.
     - Ring mode (`--ez raw_record_ring true`) keeps the newest N frames in
       memory and writes them when the probe ends ("save the last N"). The
       window is gap-free whatever the disk speed. N is capped by a 1.2 GB
-      native-memory budget: 75 RAW10 frames, 0.75 s at 100 FPS.
+      memory budget: 75 RAW10 frames, 0.75 s at 100 FPS.
+    - The pool is `SharedMemory` (ashmem). ART counts
+      `ByteBuffer.allocateDirect` against the app's 256 MB Java heap, which
+      stopped the first ring at 16 buffers.
+    - A recording run stops the burst and drains for 300 ms before closing,
+      so the last frames' results (metadata) arrive.
     - N is cut to the phone's free space minus a 2 GB reserve (the
       `raw_record_frames` cap went from 600 to 12,000).
     - `frames.csv` adds per-frame rolling-shutter skew, dynamic black level,
@@ -794,20 +798,27 @@ the routes listed.
     - The pure-Python path takes about a minute per full frame; numpy makes
       it seconds (not installed on this PC, so the numpy branch is untested).
 
-    Device test plan (needs consent; lab build, airplane mode, camera 2,
-    BASE as above):
+    **Device results** (2026-11-18, lab build, airplane mode, USB power,
+    camera 2, thermal status 0 throughout; logs `test-logs/3r_*.log`; BASE
+    as above):
 
-    | Run | Extras after BASE | Checks |
+    | Run | Extras after BASE | Result |
     | --- | --- | --- |
-    | B1 sustained stream | `--es raw_format raw10 --ei raw_seconds 5 --ei raw_record_frames 300` | 300 arrivals, drops vs 1,573 MB/s, `QUAL kind=raw` verdict |
-    | B2 ring | `--es raw_format raw10 --ei raw_seconds 6 --ei raw_record_frames 75 --ez raw_record_ring true` | 75 consecutive frames, 0 gaps, write time |
-    | B3 shading map | B2 plus `--ez raw_shading_map true` | `lens_shading.csv` delivered in a high-speed session; FPS unchanged |
-    | X1 RAW12 configure | `--ez raw_probe true --ez raw_configure_only true --es raw_format raw12 --es raw_size 4096x3072 --es raw_camera 2` | Does the HAL accept an unadvertised RAW12 stream? |
-    | X2 full-res configure | same with `--es raw_format raw10 --es raw_size 8192x6144` | Does it accept the vendor-listed unbinned size? |
-    | X3 RAW_PRIVATE at 100 | BASE `--es raw_format raw_private --ei raw_seconds 4` | Cadence; whether the images expose planes |
+    | B1 sustained stream | `--es raw_format raw10 --ei raw_seconds 5 --ei raw_record_frames 300` | **300/300 written, 0 dropped, every gap 10.000 ms, verdict clean.** 4.72 GB; disk 2,006 MB/s, wall 1,571 MB/s (1,573 needed). |
+    | B1b 10 s | `... --ei raw_seconds 11 --ei raw_record_frames 1000` | **1,000/1,000 written, 0 dropped, 0 gaps, clean.** 15.7 GB; wall 1,574 MB/s. Full-rate RAW10 recording holds for at least 10 s with the 16-buffer pool. |
+    | B2 ring (first try) | `--es raw_format raw10 --ei raw_seconds 6 --ei raw_record_frames 75 --ez raw_record_ring true` | Only 16 buffers: the Java-heap limit (fixed with SharedMemory). The last 2 frames lacked metadata (fixed with the drain). |
+    | **B2 ring** | same | **75/75 consecutive frames, all with metadata, 0 gaps, clean**; ring written at 3,592 MB/s. |
+    | **B3 shading map** | B2 plus `--ez raw_shading_map true` | **The high-speed session delivers the map** (17x13), still 100.000 FPS with 0 failures. Corner gains are about 3.6–3.8 against 1.00 at the centre, so the phone's RAW corners get about 27% of the centre's light. That is far below the OV9281's estimated 60%, so the map is essential for P3. |
+    | X0 control | `--ez raw_probe true --ez raw_configure_only true --es raw_format raw10 --es raw_size 4096x3072 --es raw_camera 2` | Configure returned true. |
+    | **X1 RAW12** | same with `--es raw_format raw12` | **Refused** (configure returned false). |
+    | **X2 unbinned** | same with `--es raw_format raw10 --es raw_size 8192x6144` | **Refused** on camera 2 in a plain session. The vendor list probably needs the stock app's high-resolution vendor mode, or logical camera 0, which wasn't tried because it hangs the service. |
+    | **X3 RAW_PRIVATE at 100** | BASE `--es raw_format raw_private --ei raw_seconds 4` | **Streams at exactly 100.000 FPS, clean.** The plane's bytes are readable, but `getRowStride` throws (crashed the first recording; fixed: strides 0 = unknown). Each frame is exactly 15,728,640 bytes = 4096 × 3072 × 10 bits. |
+    | **X3d layout check** | X3 vs RAW10, back to back, statistics on the phone | RAW_PRIVATE decoded as RAW10 gives **the same per-channel means as RAW10** (R 75.1, Gr 78.0, Gb 78.0, B 68.0) and the same bright spot at (2360, 1492). **On this phone in this mode, RAW_PRIVATE is MIPI-packed RAW10.** |
 
-    Then offline: copy one B2 sequence to the PC (a deliberate step: it is
-    footage) and run `python tools/raw-emulate.py SEQ_DIR`.
+    The phone now holds only the last X3c sequence (5 RAW_PRIVATE frames).
+    Each recording replaces the previous one. For offline P3, record a fresh
+    B3-style ring sequence and copy it to the PC deliberately (it is
+    footage), then run `python tools/raw-emulate.py SEQ_DIR`.
 
   - **RAWXY: what XY means, and what this phone offers (2026-11-18).**
     - **XY is the number of bits stored per pixel.**
@@ -833,6 +844,9 @@ the routes listed.
         photos. Expect a low frame rate.
       - Bit-depth tags exist: `bayer_exposure.bitDepth`, `BitSwitchMode`,
         `BlackLevelOffsetBPPTag` and `LCRRawformat`.
+    - **Device answer (runs X1–X3d above):** RAW12 and 8192x6144 are refused
+      in a plain session, and RAW_PRIVATE is RAW10 under another label. RAW10
+      is everything this sensor gives at speed.
     - **For emulation, RAW10 is the right container.** The OV9281's own ADC
       is 10-bit (RAW8/RAW10 over MIPI). RAW12 would only add information if
       the sensor ran a 12-bit mode, and no advertised mode does. Forced
@@ -846,9 +860,9 @@ the routes listed.
       configure-only path), RAW12 statistics, and RAW12 in both tools.
 
   - **Next P1 steps:**
-    1. Run the device test plan above, then add a lab UI choice ("RAW10
-       sequence, 100 FPS") that launches the same path; record RAW evidence
-       in the qualification store.
+    1. Add a lab UI choice ("RAW10 sequence, 100 FPS") that launches the
+       same path (device tests done above), and record RAW evidence in the
+       qualification store.
     2. P3 on real data: emulate a recorded sequence, compare against the
        ISP-path emulation of the same scene, and use the offline tool as
        the golden reference for 3d's shaders.
@@ -950,7 +964,10 @@ Everything still planned, grouped for the decision. Items are not ordered
 within groups.
 
 **A. Finish and prove the RAW path (P1):**
-- A1. Device test plan B1–B3, X1–X3 above.
+- A1. ~~Device test plan~~ done (2026-11-18): 1,000-frame sustained
+  recording clean, ring clean, shading map delivered, RAW12 and unbinned
+  sizes refused, RAW_PRIVATE = RAW10. Left open: unbinned RAW through
+  camera 0 or the vendor high-resolution mode.
 - A2. Lab UI mode "RAW10 sequence" and RAW entries in the qualification
   store.
 - A3. Past 120 FPS: Oplus session keys (`com.oplus.camera.mode`, package

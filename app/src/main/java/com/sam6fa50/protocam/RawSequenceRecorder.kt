@@ -1,6 +1,7 @@
 package com.sam6fa50.protocam
 
 import android.media.Image
+import android.os.SharedMemory
 import android.os.StatFs
 import android.util.Log
 import java.io.File
@@ -71,6 +72,8 @@ internal class RawSequenceRecorder(
     private var evicted = 0
     private val drops = ArrayList<Drop>()
     private val free = ConcurrentLinkedQueue<ByteBuffer>()
+    private val sharedMemory = ArrayList<SharedMemory>()
+    private val mapped = ArrayList<ByteBuffer>()
     private val filled = ArrayDeque<Frame>()
     private val written = AtomicInteger()
     private val errors = AtomicInteger()
@@ -90,18 +93,25 @@ internal class RawSequenceRecorder(
         // Deliberately conservative: clearable cache does not count as free.
         availableBytes = StatFs(root.path).availableBytes
         val wanted = if (ring) RawSequencePlan.poolSize(requestedFrames, frameBytesBound) else requestedFrames
-        limit = RawSequencePlan.storageLimit(wanted, frameBytesBound, availableBytes)
-        val poolWanted = if (ring) limit else RawSequencePlan.poolSize(requestedBuffers, frameBytesBound)
+        val storageLimit = RawSequencePlan.storageLimit(wanted, frameBytesBound, availableBytes)
+        val poolWanted = if (ring) storageLimit else RawSequencePlan.poolSize(requestedBuffers, frameBytesBound)
+        // Shared memory (ashmem) lives outside the Java heap: ART counts direct
+        // ByteBuffers against the 256 MB heap limit, which stopped a ring at 16.
         var allocated = 0
         try {
             while (allocated < poolWanted) {
-                free.add(ByteBuffer.allocateDirect(frameBytesBound.toInt()))
+                val memory = SharedMemory.create("protocam-raw-$allocated", frameBytesBound.toInt())
+                sharedMemory += memory
+                val buffer = memory.mapReadWrite()
+                mapped += buffer
+                free.add(buffer)
                 allocated++
             }
-        } catch (error: OutOfMemoryError) {
+        } catch (error: Exception) {
             Log.w("ProtoCam", "> RAW record: pool stopped at $allocated of $poolWanted buffers (${error.message})")
         }
         buffers = allocated
+        limit = if (ring) minOf(storageLimit, buffers) else storageLimit
         dir = File(root, "seq_${System.currentTimeMillis()}").apply { mkdirs() }
         File(dir, "header.txt").writeText(
             header +
@@ -145,7 +155,10 @@ internal class RawSequenceRecorder(
         buffer.clear()
         buffer.put(source.duplicate())
         buffer.flip()
-        val frame = Frame(index, timestamp, plane.rowStride, plane.pixelStride, image.width, image.height, buffer)
+        // RAW_PRIVATE planes expose their bytes but throw on the strides: 0 = unknown.
+        val rowStride = try { plane.rowStride } catch (error: UnsupportedOperationException) { 0 }
+        val pixelStride = try { plane.pixelStride } catch (error: UnsupportedOperationException) { 0 }
+        val frame = Frame(index, timestamp, rowStride, pixelStride, image.width, image.height, buffer)
         if (ring) {
             filled.addLast(frame)
         } else {
@@ -225,6 +238,12 @@ internal class RawSequenceRecorder(
         File(dir, "summary.txt").writeText(summary + "\n")
         free.clear()
         rows.clear()
+        if (drained) {
+            mapped.forEach { runCatching { SharedMemory.unmap(it) } }
+            sharedMemory.forEach { runCatching { it.close() } }
+        }
+        mapped.clear()
+        sharedMemory.clear()
         return summary
     }
 
