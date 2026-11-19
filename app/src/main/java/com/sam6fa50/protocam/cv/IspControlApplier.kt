@@ -74,7 +74,13 @@ internal object IspControlApplier {
                 CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF, "off"
             )
         }
-        applyToneCurve(builder, isp.toneCurve, available(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES), notes)
+        applyToneCurve(
+            builder,
+            isp.toneCurve,
+            available(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
+            characteristics.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0,
+            notes
+        )
         applyExposure(builder, characteristics, isp, frameDurationNs, notes)
         applyFocus(builder, characteristics, isp, lock, notes)
         if (lock != null && isp.lock3aAfterConvergence) {
@@ -100,16 +106,26 @@ internal object IspControlApplier {
         builder: CaptureRequest.Builder,
         curve: ToneCurve,
         modes: Set<Int>,
+        maxCurvePoints: Int,
         notes: MutableList<String>
     ) {
         when (curve) {
             ToneCurve.DEVICE -> Unit
-            ToneCurve.SRGB -> if (CameraMetadata.TONEMAP_MODE_PRESET_CURVE in modes) {
-                builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
-                builder.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
-                notes += "tone=srgb-preset"
-            } else {
-                notes += "tone=srgb unavailable ${modes.sorted()}"
+            ToneCurve.SRGB -> when {
+                CameraMetadata.TONEMAP_MODE_PRESET_CURVE in modes -> {
+                    builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+                    builder.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+                    notes += "tone=srgb-preset"
+                }
+                // The OnePlus camera 2 offers only CONTRAST_CURVE, FAST and
+                // HIGH_QUALITY (2026-11-19): the same curve, sampled.
+                CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in modes && maxCurvePoints >= 2 -> {
+                    val points = ToneCurves.srgbPoints(minOf(maxCurvePoints, ToneCurves.SRGB_POINTS))
+                    builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                    builder.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(points, points, points))
+                    notes += "tone=srgb-curve(${points.size / 2} points)"
+                }
+                else -> notes += "tone=srgb unavailable ${modes.sorted()}"
             }
             ToneCurve.LINEAR -> when {
                 CameraMetadata.TONEMAP_MODE_GAMMA_VALUE in modes -> {

@@ -181,3 +181,31 @@ internal object CapturePresets {
         explicitEncoder = explicitEncoder
     )
 }
+
+/** Sampled tone curves for `TONEMAP_MODE_CONTRAST_CURVE` (pairs of linear in, encoded out). */
+internal object ToneCurves {
+    /** Enough points that linear interpolation stays within 0.5 DN of sRGB above the toe. */
+    const val SRGB_POINTS = 64
+
+    fun srgbEncode(linear: Double): Double =
+        if (linear <= 0.0031308) 12.92 * linear else 1.055 * Math.pow(linear, 1.0 / 2.4) - 0.055
+
+    /**
+     * [count] points of the sRGB curve, spaced evenly in encoded value so
+     * the steep toe gets as many points as the highlights.
+     */
+    fun srgbPoints(count: Int): FloatArray {
+        require(count >= 2)
+        val out = FloatArray(count * 2)
+        for (i in 0 until count) {
+            val encoded = i.toDouble() / (count - 1)
+            val linear = srgbDecode(encoded)
+            out[2 * i] = linear.toFloat()
+            out[2 * i + 1] = encoded.toFloat()
+        }
+        return out
+    }
+
+    fun srgbDecode(encoded: Double): Double =
+        if (encoded <= 0.04045) encoded / 12.92 else Math.pow((encoded + 0.055) / 1.055, 2.4)
+}

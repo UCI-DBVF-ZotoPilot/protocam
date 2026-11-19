@@ -903,3 +903,101 @@ powershell -ExecutionPolicy Bypass -File tools\run-capture.ps1 -Name led_50M_gop
 Still to do on the phone: confirm the sweep's trend with the Qualcomm encoder
 (the bitrate it actually accepts at 720p100, and whether it holds 100 FPS at
 50-100 Mbps).
+
+## CV capture preset, first device take (2026-11-19)
+
+Run `test-logs/p01_cv.log`: lab `qualcomm_hidden`, camera 2, 1280x720 source
+to 1280x800 output (GPU path), 100 FPS, `--es capture_preset cv`, 60 s
+automated take. Indoors, USB power, thermal status 0. **Airplane mode was
+off.**
+
+**Measured, from the ISP audit (6,149 frames):**
+
+| Control | Requested | Reported | Honoured |
+| --- | --- | --- | --- |
+| Noise reduction | OFF | 0 (OFF) in 6,149 of 6,149 | yes |
+| Edge | OFF | 0 (OFF) in 6,149 | yes |
+| Video stabilization | OFF | 0 (OFF) in 6,149 | yes |
+| Optical stabilization | OFF (advertised) | 1 (ON) in 6,149 | **no** |
+| Tone map | sRGB preset | 1 (FAST) in 6,149; the preset curve is not offered (modes 0, 1, 2) | **not applied** |
+| AE lock | on after 3 s | true from frame 291 onward (5,859 frames) | yes |
+| AWB lock | on after 3 s | false in 6,149 | **no** (or not reported) |
+| AF | off at converged 0.151 D | AF mode 0 (OFF) from frame 291 | yes |
+| Exposure while held | constant | 8.000 ms, ISO 6400, 0.151 D throughout | yes (`heldConstant=true`) |
+
+Exposure was already pinned at 8 ms before the lock, and AE moved only ISO,
+which sat at its 6400 maximum in this dim room.
+
+**Encoder:**
+- Configured with 61.44 Mbps CBR, AVC High (profile 8), keyframe interval
+  -1, and QP max 22 for I and P frames. The codec reported 61.44 Mbps as
+  negotiated.
+- The take came to 5,983 samples and 404.8 MB in 59.99 s: **54.0 Mbps
+  measured, ratio 0.879**. That is 12% under, outside the handoff's 10%.
+  CBR undershoots on this content; the QP cap can only push the bitrate up.
+- `keyFrames=1 at [0]`; the MP4 check also found `syncSamples=1`, and the
+  take started on a keyframe at PTS 0.
+- About 6.7 MB per second of video, so a 7-minute take is about 2.8 GB.
+
+**Loss:**
+- 16 missing slots in the take (19 over the 70 s session).
+- Every one was a sensor-side skip: the gap lies between consecutive frame
+  numbers, and `gpuOnlyDrops=0`. They fall on the known 1.28 s lattice
+  (8.54 s, 9.82 s; 20.06 s, 21.34 s, …), which is the cellular-modem
+  signature with airplane mode off.
+- The GPU stage dropped nothing. It had 12 frames over the 10 ms budget
+  (maximum 28.4 ms), and the queue absorbed them.
+
+**Logging gap:**
+- The `Encoder negotiated`, `Video encoder output format` and first-result
+  lines are missing from the dump, though the code ran (the negotiated
+  bitrate reached the `Take encoded` line).
+- Assumed cause: logd dropped them at startup. Not investigated.
+
+**Fix after this run:** the sRGB tone curve now falls back to
+`TONEMAP_MODE_CONTRAST_CURVE` with a 64-point sampled sRGB curve, within
+0.5 DN of the formula (unit test). Not yet run on the phone.
+
+**Still to measure:**
+- a take with airplane mode on, to check `LOST 0` and that the contrast
+  curve is honoured;
+- whether OIS and AWB can be held another way, for example manual white
+  balance from the converged colour-correction gains.
+
+### Rerun in airplane mode, with the sampled sRGB curve (2026-11-19)
+
+Run `test-logs/p01_cv_b.log`: same setup and command as `p01_cv`, airplane
+mode on (every QUAL line), and the APK with the contrast-curve fallback.
+
+**Measured:**
+- **Loss:** none. The sensor, GPU input, encoder and MP4 PTS all show 0
+  missing over the 70 s session and the 60 s take; all 5,998 samples are
+  10.000 ms apart, at 100.0000 FPS.
+- **GPU stage:** frame-time maximum 11.24 ms (2 frames over 10 ms), no
+  drops.
+- **Tone map:** the request logged `tone=srgb-curve(64 points)`. All 6,162
+  frames reported mode 0 (CONTRAST_CURVE) with a 64-point curve, so the
+  sampled sRGB curve is honoured.
+- **Settings held:**
+  - NR, edge and EIS were off in all 6,162 frames.
+  - OIS still reported ON in all 6,162, and AWB lock reported false in all
+    6,162 (same as the first take).
+  - AE was locked from frame 300 onward: 8.000 ms and ISO 6400 throughout,
+    `heldConstant=true`.
+- **Bitrate:** 57.3 Mbps measured against 61.44 negotiated, **ratio
+  0.933**, within 10%. File size 429.8 MB per minute.
+- **Keyframes:** `keyFrames=1 at [0]`, `syncSamples=1`, starting on a
+  keyframe at PTS 0.
+
+**Handoff P0-1 acceptance:**
+- Met: bitrate within 10%, a single keyframe at 0, NR, edge and EIS off in
+  every frame, constant exposure, ISO and focus, and `LOST 0` in airplane
+  mode.
+- **Not met:** OIS is reported ON despite an advertised OFF request. AWB lock
+  is never reported true.
+
+**Observed, worth acting on:** AF converged and locked at 5.76 D (about
+17 cm), whatever happened to be close to the lens at the time. The first take
+locked at 0.15 D. For distant targets (a drone at 9 m), pass
+`--ef focus_diopters 0` (infinity) instead of trusting convergence. This is
+an assumption from the numbers, not a measured blur.

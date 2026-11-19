@@ -115,6 +115,30 @@ class CapturePresetTest {
     }
 
     @Test
+    fun sampledSrgbCurveTracksTheFormula() {
+        val points = ToneCurves.srgbPoints(ToneCurves.SRGB_POINTS)
+        assertEquals(128, points.size)
+        assertEquals(0f, points[0])
+        assertEquals(0f, points[1])
+        assertEquals(1f, points[126], 1e-6f)
+        assertEquals(1f, points[127], 1e-6f)
+        for (i in 1 until ToneCurves.SRGB_POINTS) {
+            assertTrue(points[2 * i] > points[2 * i - 2])
+        }
+        // What the ISP does with the curve: linear interpolation between points.
+        var worst = 0.0
+        var x = 0.002
+        while (x <= 1.0) {
+            val i = (0 until ToneCurves.SRGB_POINTS - 1).first { points[2 * it + 2] >= x }
+            val (x0, y0, x1, y1) = listOf(points[2 * i], points[2 * i + 1], points[2 * i + 2], points[2 * i + 3])
+            val interpolated = y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+            worst = maxOf(worst, kotlin.math.abs(interpolated - ToneCurves.srgbEncode(x)) * 255)
+            x += 0.001
+        }
+        assertTrue("worst error $worst DN", worst < 0.5)
+    }
+
+    @Test
     fun auditCountsModesAndHeldExposure() {
         val audit = IspAudit()
         // Converging: AE on and moving.
