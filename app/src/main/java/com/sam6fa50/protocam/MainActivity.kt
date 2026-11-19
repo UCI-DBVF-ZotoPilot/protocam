@@ -49,6 +49,9 @@ import com.sam6fa50.protocam.ui.QuickControl
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
+import androidx.core.content.edit
+import com.sam6fa50.protocam.cv.CapturePreset
+import com.sam6fa50.protocam.cv.CapturePresets
 
 /**
  * Hosts the camera screen and glues it to the camera stack.
@@ -63,6 +66,8 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
 
     companion object {
+        private const val SETTINGS_PREFS = "protocam_settings"
+        private const val PREF_CV_PRESET = "cv_preset"
         private const val TAG = "ProtoCam"
         private const val MAX_AUTOMATIC_FALLBACKS = 2
         private const val PROFILE_DIR = "profiles"
@@ -118,6 +123,8 @@ class MainActivity : ComponentActivity() {
     private var outputOptions = emptyList<OutputOption>()
 
     private var selectorsEnabled = false
+    /** Settings switch: CV capture preset; a `capture_preset` extra overrides it. */
+    private var cvPresetSetting = false
     private var recordingRequestedByUser = false
     private var recordingSinceMs: Long? = null
     private var finalizingRecording = false
@@ -187,6 +194,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        cvPresetSetting = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+            .getBoolean(PREF_CV_PRESET, false)
         manager = getSystemService(CameraManager::class.java)
         launch = LaunchRequest.from(intent)
         qualificationStore = CaptureQualificationStore.create(this)
@@ -236,6 +245,7 @@ class MainActivity : ComponentActivity() {
             onPhoto = ::capturePhoto,
             onRecord = ::toggleRecording,
             onRescan = ::rescanModes,
+            onCvPresetChange = ::setCvPreset,
             onBannerShown = { ui = ui.copy(banner = null) }
         )
         enableEdgeToEdge()
@@ -517,6 +527,19 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Manual rescan: forget local observations and re-enumerate. */
+    private fun setCvPreset(enabled: Boolean) {
+        if (recordingRequestedByUser || enabled == cvPresetSetting) return
+        cvPresetSetting = enabled
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putBoolean(PREF_CV_PRESET, enabled) }
+        Log.i(TAG, "> CV capture preset ${if (enabled) "on" else "off"} (settings)")
+        if (launch.capturePreset == null) applyCaptureConfig()
+        refreshUi()
+    }
+
+    /** The launch extra wins over the settings switch. */
+    private fun capturePreset(): CapturePreset =
+        launch.capturePreset ?: if (cvPresetSetting) CapturePreset.CV else CapturePreset.STANDARD
+
     private fun rescanModes() {
         if (recordingRequestedByUser) return
         qualificationStore.clear()
@@ -652,7 +675,8 @@ class MainActivity : ComponentActivity() {
             cadence = modes.cadence(mode.cameraId, mode.fps) ?: return,
             options = launch.run,
             explicitMode = mode.explicit,
-            zoomRatio = launch.zoomRatio
+            zoomRatio = launch.zoomRatio,
+            capture = CapturePresets.resolve(capturePreset(), launch.encoder, launch.isp)
         )
         activeConfig = config
         captureReady = false
@@ -804,6 +828,8 @@ class MainActivity : ComponentActivity() {
             recordEnabled = recorderReady && !finalizingRecording,
             recording = recordingRequestedByUser,
             recordingSinceMs = recordingSinceMs,
+            cvPreset = capturePreset() == CapturePreset.CV,
+            cvPresetFromLaunch = launch.capturePreset != null,
             railOnStart = displayRotationDegrees() == 270
         )
     }

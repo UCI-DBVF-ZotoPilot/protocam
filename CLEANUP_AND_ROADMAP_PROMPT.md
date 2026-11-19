@@ -1204,3 +1204,77 @@ attenuated and unmeasured (P2: an IR remote is visible on every camera; no
 IR colour filter is reported), no true
 global shutter under fast motion, no hardware trigger/strobe timing, motion
 blur set by the phone's auto-exposure.
+
+## Downstream handoff: blinking-beacon capture (received 2026-11-19)
+
+Source: a handoff from the `dbvf_beacon_detect` project. ProtoCam lab is its
+field camera until the OV9281 arrives, so its spec takes priority alongside
+emulation. ProtoCam's rules still win: lab first, Play stays pure and
+audited, honest loss reporting, and no phone screenshots.
+
+How it overlaps with emulation:
+- the fixed tone curve in the CV preset makes linearization known (3d);
+- the Y8 burst is roadmap step 6 (output fidelity);
+- the calibration capture feeds the checkerboard T1 check;
+- the IMU log is the input to rolling-shutter correction (3f).
+
+| Item | What | Status | Depends on |
+| --- | --- | --- | --- |
+| P0-1 | CV capture preset (encoder plus ISP, applied values logged) | **Code done 2026-11-19, not run on the phone** | — |
+| P0-4 | Per-take sidecar JSON, per-frame CSV, labels | next | P0-1 (keeps per-frame results) |
+| P0-2 | Drop provenance (HAL skip vs GPU-stage drop) and fewer GPU drops | after P0-4 | GPU split (P2-S3) |
+| P0-3 | Lossless Y8 burst from the GPU path; RAW10 ROI ring | after P0-2 | GPU split; recorder design reused |
+| P1-3 | IMU log on the sensor clock | with P0-4 | — |
+| P1-4 | Calibration capture helper | with P0-4 | P0-1 plus sidecar |
+| P1-2 | GPU-path file-size inflation | device measurement only | P0-1 (take bitrate line) |
+| P1-1 | ESP32 beacon BLE bridge | **decision**: lab-only? needs the Bluetooth permissions | firmware flashed |
+| P2-1 / P2-2 | On-device lock-in, MJPEG emulation | design note only, later | P0 done |
+
+**P0-1 as built** (`cv/CapturePreset.kt`, `cv/IspControlApplier.kt`,
+`cv/IspAudit.kt`, `EncodedTakeStats.kt`, plus `EncoderSettings` from the
+beacon session):
+
+- **Turning it on:** `--es capture_preset cv`, or the CV capture switch in
+  Settings, which is persisted. Every explicit `encoder_*`, `exposure_ns`,
+  `iso`, `focus_diopters` or `tone_curve` extra wins field by field.
+- **Encoder:**
+  - 0.6 bits per pixel per frame (61.4 Mbps at 1280x800 and 100 FPS),
+    clamped to the codec's advertised range, and logged if clamped;
+  - a keyframe only at the start of the take;
+  - AVC High, CBR, no B-frames;
+  - `KEY_VIDEO_QP_MAX`, `_I_MAX` and `_P_MAX` set to 22.
+- **Take log:** each take logs `Take encoded`: samples, bytes, measured vs
+  requested vs negotiated bitrate (and their ratio), and the keyframe
+  sample indices.
+- **ISP controls:** noise reduction OFF, edge OFF, hot pixel FAST, shading
+  FAST, EIS and OIS OFF, and the tone map set to the sRGB preset curve. Each
+  is set only if the camera advertises the mode, and the `ISP controls
+  requested` line says which were skipped. Without manual values, AE, AWB and
+  AF converge for 3 s, then the burst is resubmitted with AE and AWB locked
+  and AF off at the converged distance.
+- **ISP audit:** it keeps per-frame results for the whole session and logs
+  `ISP audit (result|take)`. That line gives the per-frame mode counts
+  reported for NR, edge, EIS, OIS, tonemap, AE, AWB and AF, and the
+  exposure, ISO and focus spread over the held frames.
+
+**Deviations from the handoff, and why:**
+- **sRGB tone curve, not linear, by default.** A gamma-1.0 curve in 8 bits
+  throws away shadow precision, and night takes are shadow-limited. What the
+  detector needs is a fixed, scene-independent curve, and the sRGB preset is
+  one. `--es tone_curve linear` remains available.
+- **Hot pixel FAST, not OFF.** The correction is static and cannot blink.
+- **Lock after convergence when no manual values are given,** instead of
+  requiring them. This makes the preset usable in the field without a PC.
+
+**Open question the phone answers:**
+- The public constrained high-speed session documents only a few honoured
+  controls, and manual exposure was proven only on the forced session (RAW
+  probe). The `ISP audit` line shows whether NR, edge, tonemap and AE-off
+  are honoured on the capture path.
+- Acceptance check: a 60 s take in the CV preset, airplane mode on. Pass
+  means:
+  - measured bitrate within 10% of negotiated;
+  - `keyFrames=1 at [0]`;
+  - NR, edge and stabilization off in every frame;
+  - `heldConstant=true`;
+  - `LOST 0`.

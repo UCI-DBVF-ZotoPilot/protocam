@@ -14,5 +14,8 @@
     <string name="settings">Settings</string>
     <string name="rescan_modes">Rescan modes</string>
     <string name="rescan_modes_detail">Forget local mode observations and detect again</string>
+    <string name="cv_preset">CV capture</string>
+    <string name="cv_preset_detail">Measurement settings: high bitrate, one keyframe, ISP denoise, sharpening and stabilization off, exposure held</string>
+    <string name="cv_preset_launch">Set by the launch command</string>
     <string name="cadence_details">Cadence details</string>
 </resources>

@@ -855,3 +855,51 @@ Tests that would separate these are listed in `CODEX_HANDOFF.md`.
 **What this means for users of the lab build.** For gap-free calibrated
 capture, enable airplane mode (Wi-Fi may stay on). Otherwise expect episodic
 loss of up to about 0.25%, which the app reports as `LOST n`.
+
+## Recorder findings from beacon-LED detection (2026-11-18)
+
+The beacon-detection pipeline (offline, PC GPU) lives in its own project,
+`%USERPROFILE%\projects\dbvf_beacon_detect`, which has the full results
+(`FINDINGS.md`). It found a 1 Hz red LED at about 37 ft in a hand-swayed
+1280x720 at 100 FPS lab clip. These are the points that concern ProtoCam's
+recorder:
+
+- **Frame timing is genuine.** Container PTS = sensor timestamp. 747 frames
+  over 7.4601 s; 739 of 746 intervals are exactly 10.000 ms, the rest within
+  0.1 ms. No gaps, no duplicates.
+- **`KEY_I_FRAME_INTERVAL = 1`** puts a keyframe every 100 frames, the same
+  rate as a 1 Hz beacon. It caused spurious 1-5 Hz detections until it was
+  regressed out.
+- **An 8 Mbps bitrate erases faint point sources.** In an offline sweep
+  (synthetic LEDs injected into the real clip, re-encoded on PC with x264
+  and NVENC as stand-ins for the Qualcomm encoder), a 12 DN LED kept 6-25%
+  of its luma step at 8 Mbps, about 50-60% at 20 Mbps, and about 70-75% at
+  50 Mbps (the best case is 80%).
+  - All-intra at 50 Mbps kept only 12%.
+  - Red chroma survives at only 0-2% at 4:2:0, so the red LED was recorded
+    as gray.
+
+**New lab tooling: encoder overrides.** These are launch extras parsed by
+`EncoderSettings`. They use only the public MediaCodec API, the Play audit
+passes, and the defaults are unchanged.
+
+| Extra | Values |
+| --- | --- |
+| `encoder_codec` | `avc` or `hevc` |
+| `encoder_bitrate_mbps` | float, 1-400 |
+| `encoder_gop_frames` | N frames; `0` = all-intra; `-1` = keyframe only at the start of each take |
+| `encoder_profile` | `baseline`, `main` or `high` |
+| `encoder_rate_mode` | `cbr` or `vbr` |
+
+The overrides show in every mode tag (`encoder={...}`), in the "Encoder
+negotiated" log line, and as a file-name suffix such as `_enc-50M-gopfirst`.
+Example:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\run-capture.ps1 -Name led_50M_gopfirst -Flavor lab -Seconds 20 `
+  -Extras '--es camera_id 2 --ei high_speed_fps 100 --ei auto_record_seconds 12 --ef encoder_bitrate_mbps 50 --ei encoder_gop_frames -1'
+```
+
+Still to do on the phone: confirm the sweep's trend with the Qualcomm encoder
+(the bitrate it actually accepts at 720p100, and whether it holds 100 FPS at
+50-100 Mbps).

@@ -29,7 +29,9 @@ internal class VideoRecorder(
     private val fps: Int,
     effectiveFps: Double,
     callbackHandler: Handler,
-    private val listener: Listener
+    private val listener: Listener,
+    /** Experiment overrides (launch extras); defaults reproduce the shipped settings. */
+    private val encoder: EncoderSettings = EncoderSettings()
 ) : AutoCloseable {
     interface Listener {
         fun onRecorderReady()
@@ -51,7 +53,7 @@ internal class VideoRecorder(
     }
 
     private val stateLock = Any()
-    private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    private val codec = MediaCodec.createEncoderByType(encoder.mime)
     val inputSurface: Surface
 
     private val encoderMeter = CadenceMeter(
@@ -83,12 +85,36 @@ internal class VideoRecorder(
     private var lastNormalizedPresentationTimeUs = -1L
     private var writtenSamples = 0L
     private var waitingForKeyFrame = true
+    private val takeStats = EncodedTakeStats()
+    @Volatile private var negotiatedBitRate: Int? = null
+
+    /** Statistics of the most recently finished take; null before the first. */
+    @Volatile var lastTake: EncodedTakeStats.Summary? = null
+        private set
+
+    /** Requested bitrate, clamped to the codec's advertised range. */
+    private val requestedBitRate: Int = run {
+        val wanted = encoder.bitRateFor(
+            outputResolution.width,
+            outputResolution.height,
+            fps,
+            recommendedBitRate(outputResolution.width, outputResolution.height, fps)
+        )
+        val range = runCatching {
+            codec.codecInfo.getCapabilitiesForType(encoder.mime).videoCapabilities?.bitrateRange
+        }.getOrNull()
+        val clamped = range?.clamp(wanted) ?: wanted
+        if (clamped != wanted) {
+            Log.w(TAG, "> Encoder bitrate $wanted outside codec range $range; using $clamped")
+        }
+        clamped
+    }
 
     init {
         val width = outputResolution.width
         val height = outputResolution.height
         val format = MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC,
+            encoder.mime,
             width,
             height
         ).apply {
@@ -96,17 +122,34 @@ internal class VideoRecorder(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, recommendedBitRate(width, height, fps))
+            setInteger(MediaFormat.KEY_BIT_RATE, requestedBitRate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, encoder.keyFrameIntervalSeconds(fps))
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps, 120))
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            encoder.qpMax?.let { qp ->
+                // Caps the quantizer so faint detail is not rounded away; the
+                // codec may ignore these (the output format and take bitrate show it).
+                setInteger(MediaFormat.KEY_VIDEO_QP_MAX, qp)
+                setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, qp)
+                setInteger(MediaFormat.KEY_VIDEO_QP_P_MAX, qp)
+            }
             setInteger(
                 MediaFormat.KEY_BITRATE_MODE,
-                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                encoder.rateMode?.value ?: MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
             )
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+            setInteger(
+                MediaFormat.KEY_PROFILE,
+                if (encoder.codec == EncoderSettings.VideoCodec.HEVC) {
+                    MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                } else {
+                    encoder.profile?.value ?: MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                }
+            )
+        }
+        if (!encoder.isDefault) {
+            Log.d(TAG, "> Encoder overrides: ${encoder.tag()} -> $format")
         }
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         inputSurface = codec.createInputSurface()
@@ -130,6 +173,7 @@ internal class VideoRecorder(
             firstPresentationTimeUs = -1L
             lastNormalizedPresentationTimeUs = -1L
             writtenSamples = 0L
+            takeStats.reset()
             if (outputFormat != null) startMuxerLocked()
             requestSyncFrameLocked()
         }
@@ -226,6 +270,7 @@ internal class VideoRecorder(
         }
         activeMuxer.writeSampleData(trackIndex, buffer, normalizedInfo)
         lastNormalizedPresentationTimeUs = normalizedPresentationTimeUs
+        takeStats.add(info.size, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
         writtenSamples++
     }
 
@@ -258,6 +303,9 @@ internal class VideoRecorder(
         lastNormalizedPresentationTimeUs = -1L
         waitingForKeyFrame = true
         writtenSamples = 0L
+        val summary = takeStats.summary(completedDurationUs, requestedBitRate, negotiatedBitRate)
+        lastTake = summary
+        Log.d(TAG, "> Take encoded: ${summary.describe()}")
         if (uri != null && validOutput) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -363,17 +411,21 @@ internal class VideoRecorder(
             }
             listener.onRecorderReady()
             Log.d(TAG, "> Video encoder output format: $format")
-            val requestedBitrate =
-                recommendedBitRate(outputResolution.width, outputResolution.height, fps)
+            negotiatedBitRate = format.integerOrNull(MediaFormat.KEY_BIT_RATE)
+            val requestedBitrate = requestedBitRate
             Log.d(
                 TAG,
                 "> Encoder negotiated: output=${outputResolution.tag}, fps=$fps, " +
+                        "mime=${format.getString(MediaFormat.KEY_MIME)}, " +
                         "bitrate=${format.integerOrNull(MediaFormat.KEY_BIT_RATE)}, " +
                         "profile=${format.integerOrNull(MediaFormat.KEY_PROFILE)}, " +
                         "level=${format.integerOrNull(MediaFormat.KEY_LEVEL)}, " +
                         "requestedBitrate=$requestedBitrate, bitsPerPixelFrame=${
                             "%.3f".format(requestedBitrate.toDouble() / (outputResolution.area * fps))
-                        }, mbps=${(requestedBitrate / 1e6).roundToInt()}"
+                        }, mbps=${(requestedBitrate / 1e6).roundToInt()}, " +
+                        "keyFrameIntervalS=${encoder.keyFrameIntervalSeconds(fps)}, " +
+                        "qpMax=${format.integerOrNull(MediaFormat.KEY_VIDEO_QP_MAX)}" +
+                        (if (encoder.isDefault) "" else ", overrides=${encoder.tag()}")
             )
         }
     }

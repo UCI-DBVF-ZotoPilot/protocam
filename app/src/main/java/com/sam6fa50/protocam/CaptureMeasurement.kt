@@ -6,6 +6,7 @@ import android.hardware.camera2.params.TonemapCurve
 import android.hardware.camera2.TotalCaptureResult
 import android.os.SystemClock
 import android.util.Log
+import com.sam6fa50.protocam.cv.IspAudit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -75,6 +76,9 @@ internal class CaptureMeasurement(
     @Volatile var fieldOfView: String = "n/a"
         private set
 
+    /** Reported ISP and 3A modes per frame (capture presets, P0-1). */
+    val ispAudit = IspAudit()
+
     private var pendingGap: CadenceMeter.Gap? = null
     private var previousFrameNumber = -1L
     private var firstResult = true
@@ -109,6 +113,7 @@ internal class CaptureMeasurement(
         result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let(exposureNs::add)
         result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { sensitivity.add(it.toLong()) }
         result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)?.let(rollingShutterSkewNs::add)
+        if (!config.capture.isp.isDefault) ispAudit.record(result)
         resultCount.incrementAndGet()
         val frameNumber = result.frameNumber
         val frameDelta = if (previousFrameNumber >= 0L) frameNumber - previousFrameNumber else 1L

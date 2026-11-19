@@ -2,6 +2,7 @@ package com.sam6fa50.protocam
 
 import android.content.Intent
 import com.sam6fa50.protocam.emulation.EmulationProfile
+import com.sam6fa50.protocam.cv.CaptureSettings
 
 /**
  * What is written to the encoder, independent of the physical source mode.
@@ -63,8 +64,13 @@ internal data class CaptureConfig(
     /** True when the mode came from explicit overrides; disables auto-fallback. */
     val explicitMode: Boolean = false,
     /** `CONTROL_ZOOM_RATIO` for every request; below 1 a logical camera may switch lenses. */
-    val zoomRatio: Float? = null
+    val zoomRatio: Float? = null,
+    /** Preset, encoder and ISP settings; the default reproduces the shipped behaviour. */
+    val capture: CaptureSettings = CaptureSettings()
 ) {
+    val encoder: EncoderSettings
+        get() = capture.encoder
+
     val usesGpu: Boolean
         get() = output.requiresGpu(sourceResolution)
 
@@ -86,11 +92,12 @@ internal data class CaptureConfig(
                 "output=${output.resolution.tag}, pipeline=$pipelineLabel, " +
                 (output.profile?.let { profile -> "profile=${profile.compact()}, " } ?: "") +
                 (zoomRatio?.let { "zoom=$it, " } ?: "") +
+                (if (capture.isDefault) "" else "${capture.tag()}, ") +
                 "requested=$requestedFps, effective=${"%.3f".format(cadence.effectiveFps)}, " +
                 "measured=${measuredFps?.let { "%.3f".format(it) } ?: "n/a"}, " +
                 "guarantee=${cadence.guarantee}"
 
     /** ASCII tag for file names: source and output are always named separately. */
     fun fileTag(): String =
-        "src${sourceResolution.tag}_out${output.resolution.tag}_${requestedFps}fps"
+        "src${sourceResolution.tag}_out${output.resolution.tag}_${requestedFps}fps${capture.fileSuffix()}"
 }

@@ -44,7 +44,11 @@ internal data class CameraUiState(
     /** Read-only build facts for the settings sheet. */
     val buildInfo: List<String> = emptyList(),
     /** Landscape rail on the start edge (camera cutout on the end edge). */
-    val railOnStart: Boolean = false
+    val railOnStart: Boolean = false,
+    /** CV capture preset in effect (measurement settings, not looks). */
+    val cvPreset: Boolean = false,
+    /** The preset came from a launch extra; the switch cannot change it. */
+    val cvPresetFromLaunch: Boolean = false
 )
 
 internal class CameraActions(
@@ -52,6 +56,7 @@ internal class CameraActions(
     val onPhoto: () -> Unit = {},
     val onRecord: () -> Unit = {},
     val onRescan: () -> Unit = {},
+    val onCvPresetChange: (Boolean) -> Unit = {},
     val onBannerShown: () -> Unit = {}
 )
 

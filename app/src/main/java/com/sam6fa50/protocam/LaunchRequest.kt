@@ -2,6 +2,8 @@ package com.sam6fa50.protocam
 
 import android.content.Intent
 import android.graphics.ImageFormat
+import com.sam6fa50.protocam.cv.CapturePreset
+import com.sam6fa50.protocam.cv.IspControls
 
 /**
  * Explicit GPU-output overrides from launch extras. Encoder checks and the
@@ -44,7 +46,13 @@ internal data class LaunchRequest(
     /** `--ez raw_probe true`: run the RAW probe instead of high-speed capture. */
     val rawProbe: RawProbeRequest?,
     /** Any extra at all: an automated run that should show over the lock screen. */
-    val fromAutomation: Boolean
+    val fromAutomation: Boolean,
+    /** `encoder_*` extras: codec, bitrate, GOP, profile and rate-mode overrides for sweeps. */
+    val encoder: EncoderSettings = EncoderSettings(),
+    /** `capture_preset`: null when absent (the in-app setting then decides). */
+    val capturePreset: CapturePreset? = null,
+    /** `exposure_ns`, `iso`, `focus_diopters`, `tone_curve`: explicit ISP controls. */
+    val isp: IspControls = IspControls()
 ) {
     companion object {
         const val EXTRA_CAPTURE_BACKEND = "capture_backend"
@@ -126,6 +134,13 @@ internal data class LaunchRequest(
 
         fun from(intent: Intent): LaunchRequest {
             fun positive(name: String) = intent.getIntExtra(name, 0).takeIf { it > 0 }
+            /** `--el` or `--ei`; null when absent. */
+            fun longOrInt(name: String): Long? = if (intent.hasExtra(name)) {
+                intent.getLongExtra(name, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
+                    ?: intent.getIntExtra(name, 0).toLong()
+            } else {
+                null
+            }
             fun quarterTurn(name: String) =
                 intent.getIntExtra(name, -1).takeIf { it in QUARTER_TURNS }
 
@@ -173,7 +188,25 @@ internal data class LaunchRequest(
                 run = RunOptions.from(intent),
                 zoomRatio = intent.getFloatExtra(EXTRA_ZOOM_RATIO, 0f).takeIf { it > 0f },
                 rawProbe = rawProbe(intent),
-                fromAutomation = intent.extras?.isEmpty == false
+                fromAutomation = intent.extras?.isEmpty == false,
+                encoder = EncoderSettings.from(intent),
+                capturePreset = CapturePreset.parse(intent.getStringExtra(CapturePreset.EXTRA)),
+                isp = IspControls.parse(
+                    exposureNs = longOrInt(IspControls.EXTRA_EXPOSURE_NS),
+                    iso = if (intent.hasExtra(IspControls.EXTRA_ISO)) {
+                        intent.getIntExtra(IspControls.EXTRA_ISO, 0)
+                    } else {
+                        null
+                    },
+                    focusDiopters = if (intent.hasExtra(IspControls.EXTRA_FOCUS_DIOPTERS)) {
+                        intent.getFloatExtra(IspControls.EXTRA_FOCUS_DIOPTERS, Float.NaN)
+                            .takeIf { !it.isNaN() }
+                            ?: intent.getIntExtra(IspControls.EXTRA_FOCUS_DIOPTERS, -1).toFloat()
+                    } else {
+                        null
+                    },
+                    toneCurve = intent.getStringExtra(IspControls.EXTRA_TONE_CURVE)
+                )
             )
         }
     }

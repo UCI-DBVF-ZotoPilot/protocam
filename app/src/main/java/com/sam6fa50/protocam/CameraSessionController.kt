@@ -19,6 +19,8 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import com.sam6fa50.protocam.cv.IspControlApplier
+import com.sam6fa50.protocam.cv.frameDurationNs
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
 import java.util.concurrent.Executor
 
@@ -191,6 +193,15 @@ internal class CameraSessionController(
 
     fun stopRecording() {
         videoRecorder?.stopRecording()
+        logIspAudit("take")
+    }
+
+    /** What the ISP reported for every frame so far, when the controls were requested. */
+    private fun logIspAudit(kind: String) {
+        val cfg = sessionConfig ?: return
+        if (cfg.capture.isp.isDefault) return
+        val audit = measurement?.ispAudit ?: return
+        Log.d(TAG, "> ISP audit ($kind): requested={${cfg.capture.isp.tag()}}, ${audit.summary()}, ${cfg.modeTag()}")
     }
 
     /** Final teardown for `onDestroy`; safe to call in any state. */
@@ -521,7 +532,7 @@ internal class CameraSessionController(
         val requestTargets: List<Surface>
         if (cfg.usesGpu) {
             // camera -> GPU SurfaceTexture -> encoder (output size) + preview
-            val recorder = createVideoRecorder(cfg.output.resolution, fps, plan.effectiveFps)
+            val recorder = createVideoRecorder(cfg.output.resolution, fps, plan.effectiveFps, cfg.encoder)
             // High-speed streams use the full array as crop region (3a), so the
             // stream's field of view follows from the optics alone.
             val sourceFov = CameraOptics.from(characteristics)?.let { optics ->
@@ -550,7 +561,7 @@ internal class CameraSessionController(
             resources.register(ReleaseStage.PREVIEW_SURFACE, "preview-surface") {
                 preview.release()
             }
-            val encoder = createVideoRecorder(source, fps, plan.effectiveFps).inputSurface
+            val encoder = createVideoRecorder(source, fps, plan.effectiveFps, cfg.encoder).inputSurface
             sessionOutputs = listOf(preview, encoder)
             requestTargets = listOf(encoder, preview)
         }
@@ -625,6 +636,7 @@ internal class CameraSessionController(
         ).apply {
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.sessionFpsRange)
             cfg.zoomRatio?.let { set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
+            IspControlApplier.apply(this, characteristics, cfg.capture.isp, plan.frameDurationNs())
             cfg.backend.applyRequestSettings(this, characteristics, plan)
         }.build()
         configuration.setSessionParameters(startupRequest)
@@ -648,19 +660,30 @@ internal class CameraSessionController(
         cfg: CaptureConfig
     ) {
         val options = cfg.options
-        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-            requestTargets.forEach(::addTarget)
-            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.requestFpsRange)
-            cfg.zoomRatio?.let { set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
-            cfg.backend.applyRequestSettings(this, characteristics, plan)
-        }.build()
-        val requestList = cfg.backend.finalizeGeneratedRequests(
-            session,
-            session.createHighSpeedRequestList(request),
-            plan
-        )
-        // Qualification runs need per-frame sensor results for the whole run.
-        val keepCallback = options.qualifySeconds > 0
+        val isp = cfg.capture.isp
+        var ispNotes: List<String> = emptyList()
+        fun buildRequests(lock: IspControlApplier.Lock?): List<CaptureRequest> {
+            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                requestTargets.forEach(::addTarget)
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.requestFpsRange)
+                cfg.zoomRatio?.let { set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
+                ispNotes = IspControlApplier.apply(this, characteristics, isp, plan.frameDurationNs(), lock)
+                cfg.backend.applyRequestSettings(this, characteristics, plan)
+            }.build()
+            return cfg.backend.finalizeGeneratedRequests(
+                session,
+                session.createHighSpeedRequestList(request),
+                plan
+            )
+        }
+        val requestList = buildRequests(lock = null)
+        if (!isp.isDefault) {
+            Log.d(TAG, "> ISP controls requested: ${ispNotes.joinToString(", ")}")
+        }
+        // Qualification runs, and presets that audit the ISP, need per-frame
+        // sensor results for the whole run.
+        val keepCallback = options.qualifySeconds > 0 || cfg.capture.needsResultsThroughout
+        val lockAfterConvergence = isp.lock3aAfterConvergence
         Log.d(
             TAG,
             "> Requested constrained high speed: ${cfg.modeTag()}, " +
@@ -756,24 +779,40 @@ internal class CameraSessionController(
             }
         }, token, RESULT_WATCHDOG_MS)
 
-        if (!keepCallback) {
+        if (!keepCallback || lockAfterConvergence) {
             // The qualified product sequence drops the 100 Hz result callback
             // once startup is verified; the encoder keeps measuring cadence.
+            // A preset that holds 3A resubmits here with AE/AWB (and AF at its
+            // converged distance) locked, keeping the callback for the audit.
             imageHandler.postDelayed({
                 if (captureSession === session && cameraDevice === camera && cameraWanted) {
                     try {
-                        val encoderOnlySequence = session.setRepeatingBurst(
-                            requestList,
-                            null,
+                        val lock = if (lockAfterConvergence) {
+                            IspControlApplier.Lock(sessionMeasurement.ispAudit.lastFocusDiopters())
+                        } else {
                             null
+                        }
+                        val sequence = session.setRepeatingBurst(
+                            if (lock != null) buildRequests(lock) else requestList,
+                            if (keepCallback) callback else null,
+                            if (keepCallback) imageHandler else null
                         )
-                        sessionMeasurement.resultCallbackDetachedAtMs =
-                            sessionMeasurement.elapsedMs
-                        Log.d(
-                            TAG,
-                            "> Continued capture without per-frame result callback: " +
-                                    "sequence=$encoderOnlySequence"
-                        )
+                        if (lock != null) {
+                            Log.d(
+                                TAG,
+                                "> 3A locked after convergence: ${ispNotes.joinToString(", ")}, " +
+                                        "sequence=$sequence"
+                            )
+                        }
+                        if (!keepCallback) {
+                            sessionMeasurement.resultCallbackDetachedAtMs =
+                                sessionMeasurement.elapsedMs
+                            Log.d(
+                                TAG,
+                                "> Continued capture without per-frame result callback: " +
+                                        "sequence=$sequence"
+                            )
+                        }
                     } catch (e: CameraAccessException) {
                         Log.e(TAG, "> Unable to detach timing result callback", e)
                     } catch (e: IllegalStateException) {
@@ -788,6 +827,7 @@ internal class CameraSessionController(
             mainHandler.postDelayed({
                 if (generation == sessionGeneration && measurement === sessionMeasurement) {
                     emitQualification("result")
+                    logIspAudit("result")
                 }
             }, token, options.qualifySeconds * 1_000L)
         }
@@ -924,7 +964,8 @@ internal class CameraSessionController(
     private fun createVideoRecorder(
         outputResolution: CaptureResolution,
         fps: Int,
-        effectiveFps: Double
+        effectiveFps: Double,
+        encoderSettings: EncoderSettings
     ): VideoRecorder {
         val generation = sessionGeneration
         lateinit var recorder: VideoRecorder
@@ -933,6 +974,7 @@ internal class CameraSessionController(
             outputResolution = outputResolution,
             fps = fps,
             effectiveFps = effectiveFps,
+            encoder = encoderSettings,
             callbackHandler = encoderHandler,
             listener = object : VideoRecorder.Listener {
                 private fun onMainIfCurrent(action: () -> Unit) {

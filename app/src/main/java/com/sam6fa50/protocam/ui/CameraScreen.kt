@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +43,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -114,7 +116,7 @@ internal fun CameraScreen(
             OpenSheet.Settings -> SettingsSheet(state, onRescan = {
                 sheet = null
                 actions.onRescan()
-            }, onDismiss = { sheet = null })
+            }, onCvPresetChange = actions.onCvPresetChange, onDismiss = { sheet = null })
         }
     }
 }
@@ -472,8 +474,40 @@ private fun ChoiceSheet(control: QuickControl, onSelect: (Int) -> Unit, onDismis
 }
 
 @Composable
-private fun SettingsSheet(state: CameraUiState, onRescan: () -> Unit, onDismiss: () -> Unit) {
+private fun SettingsSheet(
+    state: CameraUiState,
+    onRescan: () -> Unit,
+    onCvPresetChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
     SheetScaffold(stringResource(R.string.settings), onDismiss) {
+        val cvEnabled = !state.recording && !state.cvPresetFromLaunch
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = state.cvPreset,
+                    enabled = cvEnabled,
+                    role = Role.Switch,
+                    onValueChange = onCvPresetChange
+                )
+                .alpha(if (cvEnabled) 1f else 0.45f)
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.cv_preset), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(
+                        if (state.cvPresetFromLaunch) R.string.cv_preset_launch else R.string.cv_preset_detail
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(checked = state.cvPreset, onCheckedChange = null, enabled = cvEnabled)
+        }
         Column(
             Modifier
                 .fillMaxWidth()
