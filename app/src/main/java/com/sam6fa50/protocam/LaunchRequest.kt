@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.ImageFormat
 import com.sam6fa50.protocam.cv.CapturePreset
 import com.sam6fa50.protocam.cv.IspControls
+import com.sam6fa50.protocam.take.TakeLabels
 
 /**
  * Explicit GPU-output overrides from launch extras. Encoder checks and the
@@ -52,7 +53,9 @@ internal data class LaunchRequest(
     /** `capture_preset`: null when absent (the in-app setting then decides). */
     val capturePreset: CapturePreset? = null,
     /** `exposure_ns`, `iso`, `focus_diopters`, `tone_curve`: explicit ISP controls. */
-    val isp: IspControls = IspControls()
+    val isp: IspControls = IspControls(),
+    /** `take_labels`: `key=value;…` merged into the operator labels. */
+    val takeLabels: TakeLabels = TakeLabels()
 ) {
     companion object {
         const val EXTRA_CAPTURE_BACKEND = "capture_backend"
@@ -206,7 +209,8 @@ internal data class LaunchRequest(
                         null
                     },
                     toneCurve = intent.getStringExtra(IspControls.EXTRA_TONE_CURVE)
-                )
+                ),
+                takeLabels = TakeLabels.parse(intent.getStringExtra(TakeLabels.EXTRA))
             )
         }
     }

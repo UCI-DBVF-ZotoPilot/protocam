@@ -41,6 +41,13 @@ internal class VideoRecorder(
 
         /** One-window encoder cadence measured from presentation timestamps. */
         fun onEncoderWindow(fps: Double) = Unit
+
+        /**
+         * A take ended, on the encoder thread, before [onRecordingFinished]:
+         * its statistics, with the file name when the MP4 was saved, else
+         * null. Called even while the session is closing.
+         */
+        fun onTakeEncoded(take: EncodedTakeStats.Summary?) = Unit
     }
 
     companion object {
@@ -86,6 +93,7 @@ internal class VideoRecorder(
     private var writtenSamples = 0L
     private var waitingForKeyFrame = true
     private val takeStats = EncodedTakeStats()
+    private var currentFileName: String? = null
     @Volatile private var negotiatedBitRate: Int? = null
 
     /** Statistics of the most recently finished take; null before the first. */
@@ -205,6 +213,7 @@ internal class VideoRecorder(
         if (muxer != null) return
         val format = outputFormat ?: return
         val name = MediaNames.fileName(pendingFileTag, "mp4")
+        currentFileName = name
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -270,7 +279,12 @@ internal class VideoRecorder(
         }
         activeMuxer.writeSampleData(trackIndex, buffer, normalizedInfo)
         lastNormalizedPresentationTimeUs = normalizedPresentationTimeUs
-        takeStats.add(info.size, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+        takeStats.add(
+            info.size,
+            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+            sourcePtsUs = info.presentationTimeUs,
+            containerPtsUs = normalizedPresentationTimeUs
+        )
         writtenSamples++
     }
 
@@ -303,9 +317,16 @@ internal class VideoRecorder(
         lastNormalizedPresentationTimeUs = -1L
         waitingForKeyFrame = true
         writtenSamples = 0L
-        val summary = takeStats.summary(completedDurationUs, requestedBitRate, negotiatedBitRate)
+        val summary = takeStats.summary(
+            completedDurationUs,
+            requestedBitRate,
+            negotiatedBitRate,
+            fileName = currentFileName.takeIf { uri != null && validOutput }
+        )
         lastTake = summary
         Log.d(TAG, "> Take encoded: ${summary.describe()}")
+        runCatching { listener.onTakeEncoded(summary.takeIf { it.fileName != null }) }
+            .onFailure { Log.e(TAG, "> Take listener failed", it) }
         if (uri != null && validOutput) {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)

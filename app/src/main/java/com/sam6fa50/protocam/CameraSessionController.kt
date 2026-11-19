@@ -22,6 +22,8 @@ import android.view.Surface
 import com.sam6fa50.protocam.cv.IspControlApplier
 import com.sam6fa50.protocam.cv.frameDurationNs
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
+import com.sam6fa50.protocam.take.TakeLabels
+import com.sam6fa50.protocam.take.TakeSession
 import java.util.concurrent.Executor
 
 /**
@@ -68,6 +70,9 @@ internal class CameraSessionController(
         fun onRecordingStarted()
         fun onRecordingFinished(uri: Uri?)
         fun onRecorderError(message: String)
+
+        /** Operator labels for the take sidecar, read at take start and stop. */
+        fun takeLabels(): TakeLabels = TakeLabels()
     }
 
     companion object {
@@ -130,6 +135,11 @@ internal class CameraSessionController(
     private var sessionConfig: CaptureConfig? = null
     private var videoRecorder: VideoRecorder? = null
     private var measurement: CaptureMeasurement? = null
+    private var activePlan: HighSpeedCapturePlan? = null
+    private var activeCharacteristics: CameraCharacteristics? = null
+
+    /** The recording take's sidecar session; read on the camera and encoder threads. */
+    @Volatile private var takeSession: TakeSession? = null
     private var modeFailureReported = false
     private var qualificationEmitted = false
     private var captureReady = false
@@ -187,13 +197,35 @@ internal class CameraSessionController(
     fun startRecording(orientationHintDegrees: Int): Boolean {
         val recorder = videoRecorder ?: return false
         val cfg = sessionConfig ?: return false
+        val plan = activePlan
+        val sessionMeasurement = measurement
+        if (plan != null && sessionMeasurement != null) {
+            takeSession = TakeSession(
+                context = context,
+                config = cfg,
+                characteristics = activeCharacteristics,
+                plan = plan,
+                labelsAtStart = listener.takeLabels(),
+                labelsNow = listener::takeLabels,
+                resultsCovered = { sessionMeasurement.resultCallbackDetachedAtMs < 0L }
+            ).also(TakeSession::start)
+        }
         recorder.startRecording(orientationHintDegrees, cfg.fileTag())
         return true
     }
 
     fun stopRecording() {
+        // Finishing the MP4 runs synchronously and hands the take over.
         videoRecorder?.stopRecording()
+        abandonTake()
         logIspAudit("take")
+    }
+
+    /** A take whose MP4 never started (or was discarded) still stops its IMU log. */
+    private fun abandonTake() {
+        val session = takeSession ?: return
+        takeSession = null
+        session.finish(null)
     }
 
     /** What the ISP reported for every frame so far, when the controls were requested. */
@@ -696,6 +728,8 @@ internal class CameraSessionController(
         val sessionMeasurement =
             CaptureMeasurement(cfg, plan, fps, CameraOptics.from(characteristics))
         measurement = sessionMeasurement
+        activePlan = plan
+        activeCharacteristics = characteristics
         val generation = sessionGeneration
         val token = sessionToken
 
@@ -707,6 +741,7 @@ internal class CameraSessionController(
                 captureRequest: CaptureRequest,
                 result: TotalCaptureResult
             ) {
+                takeSession?.onResult(result)
                 val atPlannedCadence = sessionMeasurement.onResult(result)
                 if (atPlannedCadence && !smokeMarked && !cfg.usesGpu &&
                     sessionMeasurement.captureFailures.get() == 0L &&
@@ -1006,13 +1041,22 @@ internal class CameraSessionController(
                     mainHandler.post { listener.onRecorderError(message) }
                 }
 
+                override fun onTakeEncoded(take: EncodedTakeStats.Summary?) {
+                    val session = takeSession ?: return
+                    takeSession = null
+                    session.finish(take)
+                }
+
                 override fun onEncoderWindow(fps: Double) = onMainIfCurrent {
                     listener.onMeasuredCadence(fps, recorder.encoderSummary().missingSlots)
                 }
             }
         )
         videoRecorder = recorder
-        resources.register(ReleaseStage.RECORDER, "recorder") { recorder.close() }
+        resources.register(ReleaseStage.RECORDER, "recorder") {
+            recorder.close()
+            abandonTake()
+        }
         return recorder
     }
 

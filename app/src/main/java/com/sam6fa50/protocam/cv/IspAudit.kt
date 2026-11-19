@@ -1,6 +1,7 @@
 package com.sam6fa50.protocam.cv
 
 import android.hardware.camera2.CaptureResult
+import org.json.JSONObject
 
 /**
  * What the ISP actually did, per frame, from capture results: how many
@@ -109,6 +110,25 @@ internal class IspAudit {
     fun heldConstant(): Boolean = synchronized(lock) {
         heldFrames > 0 && heldExposure.constant && heldIso.constant &&
                 (heldFocus.min == null || heldFocus.constant)
+    }
+
+    /** Mode counts and held ranges for the take sidecar. */
+    fun json(): JSONObject = synchronized(lock) {
+        val modes = JSONObject()
+        histograms.forEach { (name, bucket) ->
+            modes.put(name, JSONObject().apply { bucket.forEach { (value, count) -> put(value, count) } })
+        }
+        fun range(r: Range<*>): JSONObject = JSONObject()
+            .put("min", r.min ?: JSONObject.NULL)
+            .put("max", r.max ?: JSONObject.NULL)
+        JSONObject()
+            .put("frames", frames)
+            .put("modeCounts", modes)
+            .put("heldFrames", heldFrames)
+            .put("heldExposureNs", range(heldExposure))
+            .put("heldIso", range(heldIso))
+            .put("heldFocusDiopters", range(heldFocus))
+            .put("heldConstant", heldConstant())
     }
 
     fun summary(): String = synchronized(lock) {

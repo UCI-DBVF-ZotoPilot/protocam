@@ -17,5 +17,12 @@
     <string name="cv_preset">CV capture</string>
     <string name="cv_preset_detail">Measurement settings: high bitrate, one keyframe, ISP denoise, sharpening and stabilization off, exposure held</string>
     <string name="cv_preset_launch">Set by the launch command</string>
+    <string name="take_labels">Take labels</string>
+    <string name="take_labels_detail">Saved in every take\'s sidecar (Documents/ProtoCam)</string>
+    <string name="label_beacon">Beacon (on / off)</string>
+    <string name="label_mode">Beacon mode</string>
+    <string name="label_distance">Distance (m)</string>
+    <string name="label_height">Height (m)</string>
+    <string name="label_notes">Notes</string>
     <string name="cadence_details">Cadence details</string>
 </resources>

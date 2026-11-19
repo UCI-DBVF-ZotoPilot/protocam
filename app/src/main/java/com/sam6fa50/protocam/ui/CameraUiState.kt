@@ -48,7 +48,9 @@ internal data class CameraUiState(
     /** CV capture preset in effect (measurement settings, not looks). */
     val cvPreset: Boolean = false,
     /** The preset came from a launch extra; the switch cannot change it. */
-    val cvPresetFromLaunch: Boolean = false
+    val cvPresetFromLaunch: Boolean = false,
+    /** Operator labels written into each take's sidecar. */
+    val takeLabels: Map<String, String> = emptyMap()
 )
 
 internal class CameraActions(
@@ -57,6 +59,7 @@ internal class CameraActions(
     val onRecord: () -> Unit = {},
     val onRescan: () -> Unit = {},
     val onCvPresetChange: (Boolean) -> Unit = {},
+    val onTakeLabelChange: (String, String) -> Unit = { _, _ -> },
     val onBannerShown: () -> Unit = {}
 )
 

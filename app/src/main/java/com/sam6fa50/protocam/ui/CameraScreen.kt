@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sam6fa50.protocam.R
+import com.sam6fa50.protocam.take.TakeLabels
 import kotlinx.coroutines.delay
 
 /** Which bottom sheet is open, if any. */
@@ -116,7 +118,8 @@ internal fun CameraScreen(
             OpenSheet.Settings -> SettingsSheet(state, onRescan = {
                 sheet = null
                 actions.onRescan()
-            }, onCvPresetChange = actions.onCvPresetChange, onDismiss = { sheet = null })
+            }, onCvPresetChange = actions.onCvPresetChange,
+                onTakeLabelChange = actions.onTakeLabelChange, onDismiss = { sheet = null })
         }
     }
 }
@@ -478,6 +481,7 @@ private fun SettingsSheet(
     state: CameraUiState,
     onRescan: () -> Unit,
     onCvPresetChange: (Boolean) -> Unit,
+    onTakeLabelChange: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     SheetScaffold(stringResource(R.string.settings), onDismiss) {
@@ -508,6 +512,7 @@ private fun SettingsSheet(
             }
             Switch(checked = state.cvPreset, onCheckedChange = null, enabled = cvEnabled)
         }
+        TakeLabelFields(state, onTakeLabelChange)
         Column(
             Modifier
                 .fillMaxWidth()
@@ -532,5 +537,41 @@ private fun SettingsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+/** Operator labels for the take sidecar; notes stay editable while recording. */
+@Composable
+private fun TakeLabelFields(state: CameraUiState, onChange: (String, String) -> Unit) {
+    Spacer(Modifier.height(12.dp))
+    Text(stringResource(R.string.take_labels), style = MaterialTheme.typography.bodyLarge)
+    Text(
+        stringResource(R.string.take_labels_detail),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    val fields = listOf(
+        TakeLabels.BEACON to R.string.label_beacon,
+        TakeLabels.MODE to R.string.label_mode,
+        TakeLabels.DISTANCE_M to R.string.label_distance,
+        TakeLabels.HEIGHT_M to R.string.label_height,
+        TakeLabels.NOTES to R.string.label_notes
+    )
+    fields.forEach { (key, labelRes) ->
+        // Local text keeps what is typed (the stored label is trimmed).
+        var text by remember(key) { mutableStateOf(state.takeLabels[key].orEmpty()) }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { value ->
+                text = value
+                onChange(key, value)
+            },
+            enabled = !state.recording || key == TakeLabels.NOTES,
+            label = { Text(stringResource(labelRes)) },
+            singleLine = key != TakeLabels.NOTES,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+        )
     }
 }

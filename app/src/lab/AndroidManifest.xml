@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+    Lab only: IMU logging per take above 200 Hz (a normal permission, granted
+    at install). Play listing review questions this permission, so the Play
+    artifact logs at the capped 200 Hz instead.
+    -->
+    <uses-permission
+        android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS"
+        tools:ignore="HighSamplingRate" />
+</manifest>

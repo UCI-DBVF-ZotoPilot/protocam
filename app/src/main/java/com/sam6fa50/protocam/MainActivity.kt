@@ -52,6 +52,7 @@ import kotlin.concurrent.thread
 import androidx.core.content.edit
 import com.sam6fa50.protocam.cv.CapturePreset
 import com.sam6fa50.protocam.cv.CapturePresets
+import com.sam6fa50.protocam.take.TakeLabels
 
 /**
  * Hosts the camera screen and glues it to the camera stack.
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val SETTINGS_PREFS = "protocam_settings"
         private const val PREF_CV_PRESET = "cv_preset"
+        private const val PREF_TAKE_LABELS = "take_labels"
         private const val TAG = "ProtoCam"
         private const val MAX_AUTOMATIC_FALLBACKS = 2
         private const val PROFILE_DIR = "profiles"
@@ -125,6 +127,8 @@ class MainActivity : ComponentActivity() {
     private var selectorsEnabled = false
     /** Settings switch: CV capture preset; a `capture_preset` extra overrides it. */
     private var cvPresetSetting = false
+    /** Operator labels for take sidecars; read by the encoder thread at take end. */
+    @Volatile private var takeLabels = TakeLabels()
     private var recordingRequestedByUser = false
     private var recordingSinceMs: Long? = null
     private var finalizingRecording = false
@@ -194,10 +198,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        cvPresetSetting = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
-            .getBoolean(PREF_CV_PRESET, false)
+        val prefs = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+        cvPresetSetting = prefs.getBoolean(PREF_CV_PRESET, false)
+        takeLabels = TakeLabels.parse(prefs.getString(PREF_TAKE_LABELS, null))
         manager = getSystemService(CameraManager::class.java)
         launch = LaunchRequest.from(intent)
+        applyLaunchLabels()
         qualificationStore = CaptureQualificationStore.create(this)
         if (launch.rescanModes) {
             qualificationStore.clear()
@@ -246,6 +252,7 @@ class MainActivity : ComponentActivity() {
             onRecord = ::toggleRecording,
             onRescan = ::rescanModes,
             onCvPresetChange = ::setCvPreset,
+            onTakeLabelChange = ::setTakeLabel,
             onBannerShown = { ui = ui.copy(banner = null) }
         )
         enableEdgeToEdge()
@@ -284,6 +291,7 @@ class MainActivity : ComponentActivity() {
         }
         setIntent(intent)
         launch = LaunchRequest.from(intent)
+        applyLaunchLabels()
         autoRecordDone = false
         autoPhotoDone = false
         applyTestOrientation()
@@ -534,6 +542,24 @@ class MainActivity : ComponentActivity() {
         Log.i(TAG, "> CV capture preset ${if (enabled) "on" else "off"} (settings)")
         if (launch.capturePreset == null) applyCaptureConfig()
         refreshUi()
+    }
+
+    /** `take_labels` from a launch replaces the matching labels and is kept. */
+    private fun applyLaunchLabels() {
+        if (launch.takeLabels.isEmpty) return
+        saveTakeLabels(takeLabels.plus(launch.takeLabels))
+        Log.i(TAG, "> Take labels from launch: ${takeLabels.format()}")
+    }
+
+    private fun setTakeLabel(key: String, value: String) {
+        if (recordingRequestedByUser && key != TakeLabels.NOTES) return
+        saveTakeLabels(takeLabels.with(key, value))
+        refreshUi()
+    }
+
+    private fun saveTakeLabels(labels: TakeLabels) {
+        takeLabels = labels
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putString(PREF_TAKE_LABELS, labels.format()) }
     }
 
     /** The launch extra wins over the settings switch. */
@@ -830,6 +856,7 @@ class MainActivity : ComponentActivity() {
             recordingSinceMs = recordingSinceMs,
             cvPreset = capturePreset() == CapturePreset.CV,
             cvPresetFromLaunch = launch.capturePreset != null,
+            takeLabels = takeLabels.values,
             railOnStart = displayRotationDegrees() == 270
         )
     }
@@ -905,6 +932,8 @@ class MainActivity : ComponentActivity() {
             setHeadline(message)
             showBanner(message)
         }
+
+        override fun takeLabels(): TakeLabels = this@MainActivity.takeLabels
     }
 
     /**

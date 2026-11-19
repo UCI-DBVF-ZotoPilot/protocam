@@ -1221,10 +1221,10 @@ How it overlaps with emulation:
 | Item | What | Status | Depends on |
 | --- | --- | --- | --- |
 | P0-1 | CV capture preset (encoder plus ISP, applied values logged) | **Device-checked 2026-11-19** (EXPERIMENTS.md, `p01_cv_b`): LOST 0 in airplane mode, NR, edge and EIS off, sampled sRGB curve honoured, 3A held, one keyframe, bitrate ratio 0.933. Open: OIS stays ON, AWB lock not reported, AF lock follows whatever is near (use `focus_diopters 0` for distance) | — |
-| P0-4 | Per-take sidecar JSON, per-frame CSV, labels | next | P0-1 (keeps per-frame results) |
+| P0-4 | Per-take sidecar JSON, per-frame CSV, labels | **Code done 2026-11-19, not run on the phone**: `take/` package, TAKE_FORMAT.md, `tools/take-join.py`; drop provenance per gap (part of P0-2) | P0-1 (keeps per-frame results) |
 | P0-2 | Drop provenance (HAL skip vs GPU-stage drop) and fewer GPU drops | after P0-4 | GPU split (P2-S3) |
 | P0-3 | Lossless Y8 burst from the GPU path; RAW10 ROI ring | after P0-2 | GPU split; recorder design reused |
-| P1-3 | IMU log on the sensor clock | with P0-4 | — |
+| P1-3 | IMU log on the sensor clock | **Code done with P0-4, not run on the phone** | — |
 | P1-4 | Calibration capture helper | with P0-4 | P0-1 plus sidecar |
 | P1-2 | GPU-path file-size inflation | device measurement only | P0-1 (take bitrate line) |
 | P1-1 | ESP32 beacon BLE bridge | **decision**: lab-only? needs the Bluetooth permissions | firmware flashed |
