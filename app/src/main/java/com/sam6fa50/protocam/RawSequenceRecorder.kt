@@ -133,6 +133,7 @@ internal class RawSequenceRecorder(
         val timestamp = image.timestamp
         val planes = image.planes
         if (planes.isEmpty()) {
+            dropCount++
             drops += Drop(index, timestamp, "opaque-no-planes")
             return true
         }
@@ -144,11 +145,13 @@ internal class RawSequenceRecorder(
             if (buffer != null) evicted++
         }
         if (buffer == null) {
+            dropCount++
             drops += Drop(index, timestamp, if (limit == 0) "no-storage" else "no-free-buffer")
             return true
         }
         if (source.remaining() > buffer.capacity()) {
             free.add(buffer)
+            dropCount++
             drops += Drop(index, timestamp, "oversize-${source.remaining()}")
             return true
         }
@@ -256,7 +259,11 @@ internal class RawSequenceRecorder(
     }
 
     /** Arrivals that could not be kept (none in a clean run). */
-    val droppedFrames: Int get() = drops.size
+    @Volatile private var dropCount = 0
+
+    /** Read from any thread (the UI's progress line). */
+    val droppedFrames: Int get() = dropCount
+    val writtenFrames: Int get() = written.get()
 
     private companion object {
         const val METADATA_CAP = 50_000

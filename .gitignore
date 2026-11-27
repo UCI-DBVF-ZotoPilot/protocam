@@ -18,3 +18,13 @@ local.properties
 /test-logs
 # Source zip backups taken before large passes.
 /snapshots
+# Python tools
+__pycache__/
+*.pyc
+.venv/
+# Never commit signing material or captured footage
+*.jks
+*.keystore
+*.mp4
+*.raw
+*.dng

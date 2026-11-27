@@ -32,6 +32,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import com.sam6fa50.protocam.raw.RawProgress
 
 /** What `--ez raw_probe true` asks for; see [LaunchRequest]. */
 internal data class RawProbeRequest(
@@ -142,8 +143,19 @@ internal class RawProbe(
     private val backend: CaptureBackend? = null,
     /** Device state (thermal, battery, radios) appended to the evidence line. */
     private val deviceState: () -> String = { "" },
+    /** Extra `key=value` lines for a recording's `header.txt` (trigger, labels, device state). */
+    private val headerExtras: Map<String, String> = emptyMap(),
     private val onFinished: (String) -> Unit
 ) {
+    /** Live counters for the UI; updated on every capture result. */
+    @Volatile private var liveProgress = RawProgress()
+
+    fun progress(): RawProgress = liveProgress.copy(
+        written = recorder?.writtenFrames ?: 0,
+        dropped = recorder?.droppedFrames ?: 0,
+        recordTarget = recorder?.limit ?: 0
+    )
+
     private companion object {
         const val TAG = "ProtoCam"
         const val STATS_SAMPLES = 3
@@ -278,7 +290,8 @@ internal class RawProbe(
                 recorder = RawSequenceRecorder(
                     outputDir,
                     request.recordFrames,
-                    RawSequenceHeader.describe(characteristics, request, size, backend?.id, plan),
+                    RawSequenceHeader.describe(characteristics, request, size, backend?.id, plan) +
+                            headerExtras.entries.joinToString("") { (key, value) -> "$key=$value\n" },
                     RawFormats.frameBytesBound(request.format, size.width, size.height),
                     request.recordBuffers,
                     request.recordRing,
@@ -502,6 +515,11 @@ internal class RawProbe(
                     isoMax = maxOf(isoMax, it)
                 }
                 recorder?.onResult(timestamp, frameMetadata(result))
+                liveProgress = RawProgress(
+                    frames = frames,
+                    maxDeltaNs = maxDelta,
+                    expectedFrameNs = expectedFrameNs
+                )
                 if (request.shadingMap && shadingPath == null) saveShadingMap(result)
                 results[timestamp] = result
                 results.keys.removeIf { it < timestamp - 1_000_000_000L }

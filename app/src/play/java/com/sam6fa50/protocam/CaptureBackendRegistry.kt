@@ -18,6 +18,10 @@ internal object CaptureBackendRegistry {
     /** Vendor parameters are lab-only; Play runs the public RAW probe. */
     fun labCameraHooks(): LabCameraHooks? = null
 
+    /** The 100 FPS RAW10 burst needs the lab hooks and vendor plan; none in Play. */
+    @Suppress("UNUSED_PARAMETER")
+    fun rawBurstBackend(manager: CameraManager): CaptureBackend? = null
+
     fun rawVendorSettings(spec: String?): Pair<List<VendorSetting>, List<String>> =
         emptyList<VendorSetting>() to listOfNotNull(spec?.let { "vendor parameters need the lab build: $it" })
 

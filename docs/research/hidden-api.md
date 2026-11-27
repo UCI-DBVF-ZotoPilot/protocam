@@ -121,7 +121,7 @@ clock one line is 5,208.33 ns, so the HAL behaves as
 lands on the boundary and can floor to 1919 lines (the originally observed
 undershoot). The calibrated value sits 0.99 lines above the boundary. It is
 kept as the qualified default; a mid-line value is an equally valid choice and
-did not change the open frame-skip behaviour described in `EXPERIMENTS.md`.
+did not change the open frame-skip behaviour described in `docs/experiments.md`.
 
 ### JNI does not help with the open frame-skip issue
 

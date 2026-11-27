@@ -1,5 +1,51 @@
 # ProtoCam
 
+**What and why.** ProtoCam is an Android camera app that records 100 FPS video with an exact,
+sensor-timed frame clock. It stands in for the drone's OV9281 camera until that camera is in hand:
+the beacon detector relies on timing, so a late or repeated frame would look like a blink.
+
+**Where it fits:** beacon → **camera (ProtoCam for now)** → detector → pose → MAVLink → ArduPilot.
+Project overview, repo map and decisions:
+[dbvf-beacon docs/overview.md](https://github.com/TEAM_ORG/dbvf-beacon/blob/main/docs/overview.md).
+
+**Quick start** (Android Studio's JDK; the shell has no `java` on PATH):
+
+```powershell
+$env:JAVA_HOME = "$env:LOCALAPPDATA\Programs\Android Studio\jbr"
+.\gradlew.bat :app:testLabDebugUnitTest :app:assembleLabDebug :app:assemblePlayDebug
+powershell -ExecutionPolicy Bypass -File tools\audit-dex.ps1     # must print DEX AUDIT: PASS
+```
+
+**Layout**
+
+```
+app/src/main   shared app: Camera2 session, recorder, GPU transform, RAW probe, take sidecars, Compose UI
+app/src/lab    lab flavour: vendor (Qualcomm) backend, hidden-API hooks; exact 100 FPS on the qualified phone
+app/src/play   Play flavour: public Camera2 only (audited: no vendor code in the APK)
+tools/         ADB capture scripts, dex audit, Python readers (take-join, RAW converters)
+docs/          experiments.md (device log), take-format.md, code-review.md, research/, history/
+```
+
+**Status.**
+- **Measured on the phone:**
+  - lab build, camera 2: exact 100 FPS (every gap 10.000 ms) with 0 lost frames in 60 s takes;
+  - CV capture preset and take sidecars (frames, drops and IMU joined on the sensor clock);
+  - RAW10 at 100 FPS via adb extras (1000/1000 frames).
+- **Built, not yet run on the phone:**
+  - RAW10 burst and manual exposure/ISO from the UI;
+  - drop provenance and the GPU stress test.
+- The device log is [docs/experiments.md](docs/experiments.md).
+
+**Next:**
+1. Device-check the UI RAW10 burst (5-10 s, 0 drops) and manual exposure.
+2. Lossless Y8 or RAW10 ROI takes for beacon measurements (P0-3).
+3. The remaining GPU pipeline split ([docs/code-review.md](docs/code-review.md)).
+
+**Data:** take files and RAW sequences stay on the phone or the lab PC (`test-logs/` and
+`snapshots/` are gitignored); copying RAW frames off the phone is a deliberate, confirmed step.
+
+## The app in detail
+
 ProtoCam is an Android Camera2 photo and high-frame-rate video application
 whose UI, recording, photos, resolution, orientation, and mode discovery are
 independent of the capture backend.
@@ -80,7 +126,7 @@ every slot is reported separately as measured cadence and lost-slot counts.
 | 110 | 110.029 | `QUALIFIED_LINE_QUANTIZED` |
 | 120, 240 | exact | `PUBLICLY_ADVERTISED` |
 
-**Known limitations (open, measured on battery; see `EXPERIMENTS.md`).**
+**Known limitations (open, measured on battery; see `docs/experiments.md`).**
 
 - On the calibrated rates the camera HAL intermittently skips single sensor
   frames (a double-length interval between consecutive frame numbers), on a
@@ -133,7 +179,7 @@ gpu:     camera (source size) ─► SurfaceTexture ─► crop / uniform scale 
 Build both artifacts and run every gate:
 
 ```powershell
-$env:JAVA_HOME = '%USERPROFILE%\AppData\Local\Programs\Android Studio\jbr'
+$env:JAVA_HOME = "$env:LOCALAPPDATA\Programs\Android Studio\jbr"   # Android Studio's bundled JDK
 .\gradlew.bat testPlayDebugUnitTest testLabDebugUnitTest `
   lintPlayDebug lintLabDebug assemblePlayDebug assembleLabDebug
 powershell -ExecutionPolicy Bypass -File tools\audit-dex.ps1
@@ -157,10 +203,12 @@ Launch extras (explicit values always win over detection; a second
 | `--ei output_width/height`, `--ei output_rotation 0|90|180|270`, `--ez output_mirror`, `--es output_scale crop|fit`, `--es output_effect mono`, `--ez force_gpu`, `--ez test_pattern` | GPU **output** stage. |
 | `--ei qualify_seconds <n>` | Keep per-frame sensor results and emit a `QUAL kind=result` line after `n` seconds. |
 | `--ei auto_record_seconds <n>`, `--ei auto_photo_at_seconds <n>` | Automated take / photo. |
+| *(Settings, lab)* **Capture mode: RAW10 burst** | Record runs the proven 100 FPS RAW10 recording (4096x3072 full sensor, forced high-speed session, vendor plan) for 1-10 s (at most 1,000 frames, about 15.9 MB a frame), then reopens video. The headline shows frames written, dropped, the largest sensor gap and free space. The sequence goes to app storage `files/raw/seq_<time>/` (`header.txt` with `trigger=ui-raw10-burst`, labels and device state; `frames.csv`; `frame_NNNNN.raw`) and replaces the previous one. **Exposure (ms) and ISO** fields apply to video and RAW (blank = auto). |
 | `--ez rescan_modes true`, `--ez dump_qualification true` | Clear / print stored observations. |
 | `--es capture_preset cv\|standard` | Capture preset; overrides the **CV capture** switch in Settings. `cv` gives 0.6 bits/pixel/frame, one keyframe per take, AVC High, QP ≤ 22, ISP noise reduction, edge enhancement and stabilization off, hot pixel and shading FAST, the fixed sRGB tone curve, and AE/AWB/AF locked about 3 s after start. It keeps per-frame results and logs `ISP audit` lines (what every frame reported) plus `Take encoded` (measured bitrate and keyframe indices). |
 | `--es encoder_codec avc\|hevc`, `--ef encoder_bitrate_mbps <n>`, `--ef encoder_bpp <n>`, `--ei encoder_gop_frames <n>` (0 all-intra, -1 first only), `--es encoder_profile baseline\|main\|high`, `--es encoder_rate_mode cbr\|vbr`, `--ei encoder_qp_max <1-51>` | Encoder overrides; each wins over the preset. Non-default values are added to the file name (`_enc-…`). |
-| `--es take_labels "beacon=on;mode=mseq63;distance_m=9"` | Operator labels written into each take's sidecar (also editable in Settings, kept between takes). Sidecars (`<take>.json`, per-frame, drops and IMU CSVs) go to `Documents/ProtoCam/`; format in [TAKE_FORMAT.md](TAKE_FORMAT.md), reader `tools/take-join.py`. |
+| `--es take_labels "beacon=on;mode=mseq63;distance_m=9"` | Operator labels written into each take's sidecar (also editable in Settings, kept between takes). Sidecars (`<take>.json`, per-frame, drops and IMU CSVs) go to `Documents/ProtoCam/`; format in [docs/take-format.md](docs/take-format.md), reader `tools/take-join.py`. |
+| `--ei gpu_stress_ms <n> --ei gpu_stress_every <frames>` | Test only: stall the GPU thread to provoke GPU-stage drops, to check drop provenance (`not-encoded` in `_drops.csv`). |
 | `--el exposure_ns <n>`, `--ei iso <n>` (400 if only exposure is given), `--ef focus_diopters <d>`, `--es tone_curve device\|srgb\|linear` | Manual ISP controls; each wins over the preset. Whether the device obeyed shows in the `ISP audit` line. |
 
 Scripted runs (logs are written to `test-logs\`):
@@ -207,10 +255,10 @@ Lab (`src/lab`): `QualcommCaptureBackend` (the only hidden-API access),
 
 Play (`src/play`): a registry containing only `PublicCamera2Backend`.
 
-See [EXPERIMENTS.md](EXPERIMENTS.md) for measurements,
-[HIDDEN_API_RESEARCH.md](HIDDEN_API_RESEARCH.md) for why the hidden mutation
-remains lab-only, [CAMERA_EMULATION_RESEARCH.md](CAMERA_EMULATION_RESEARCH.md)
+See [docs/experiments.md](docs/experiments.md) for measurements,
+[docs/research/hidden-api.md](docs/research/hidden-api.md) for why the hidden mutation
+remains lab-only, [docs/research/camera-emulation.md](docs/research/camera-emulation.md)
 for the emulation assessment,
-[CAMERA_EMULATION_AND_ML_RESEARCH_PROMPT.md](CAMERA_EMULATION_AND_ML_RESEARCH_PROMPT.md)
-for the follow-on research brief, and [CODEX_HANDOFF.md](CODEX_HANDOFF.md) for
+[docs/history/camera-emulation-and-ml-research-prompt.md](docs/history/camera-emulation-and-ml-research-prompt.md)
+for the follow-on research brief, and [docs/history/codex-handoff.md](docs/history/codex-handoff.md) for
 the current state and next steps.

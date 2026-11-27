@@ -2,7 +2,7 @@
 """Join a ProtoCam take's frames with its IMU log on the sensor clock.
 
 Reads <take>.json, <take>_frames.csv and <take>_imu.csv (format in
-TAKE_FORMAT.md), checks which clock the camera timestamps use, and writes
+docs/take-format.md), checks which clock the camera timestamps use, and writes
 <take>_frames_imu.csv: one row per MP4 sample with the gyroscope and
 accelerometer interpolated at the frame's sensor timestamp. Standard library
 only.

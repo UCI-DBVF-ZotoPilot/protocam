@@ -88,7 +88,9 @@ internal class IspAudit {
             heldFrames++
             heldExposure.add(frame.exposureNs)
             heldIso.add(frame.iso)
-            heldFocus.add(frame.focusDiopters)
+            // Manual focus lands a frame after the AE lock; count focus as
+            // held only once AF is off.
+            if (frame.afMode == CaptureResult.CONTROL_AF_MODE_OFF) heldFocus.add(frame.focusDiopters)
         }
     }
 

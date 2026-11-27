@@ -130,7 +130,7 @@ internal object EmulationProfiles {
 
     /**
      * Arducam B0332 (OV9281, MJPEG 1280x720), uncalibrated. Values and ranges
-     * from `reports/OV9281 phone emulation scoping.md`; where the report
+     * from `docs/research/ov9281-emulation/report.md`; where the report
      * gives two confidences (for example "Medium–Low"), the lower is used.
      */
     val OV9281_B0332 = EmulationProfile(

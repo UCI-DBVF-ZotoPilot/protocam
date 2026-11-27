@@ -9,7 +9,7 @@ import android.media.MediaFormat
  * the recorder's defaults. Added for the LED-detection encoder sweep: the
  * default 1 s keyframe interval coincides with a 1 Hz beacon and the default
  * bitrate floor (8 Mbps at 720p100) erased most of a faint LED.
- * See EXPERIMENTS.md, "Recorder findings from beacon-LED detection".
+ * See docs/experiments.md, "Recorder findings from beacon-LED detection".
  *
  * Extras:
  * - `encoder_codec`        avc | hevc

@@ -50,7 +50,17 @@ internal data class CameraUiState(
     /** The preset came from a launch extra; the switch cannot change it. */
     val cvPresetFromLaunch: Boolean = false,
     /** Operator labels written into each take's sidecar. */
-    val takeLabels: Map<String, String> = emptyMap()
+    val takeLabels: Map<String, String> = emptyMap(),
+    /** Lab: the 100 FPS RAW10 burst can run on this device. */
+    val rawBurstAvailable: Boolean = false,
+    /** Record starts a RAW10 burst instead of a video take. */
+    val rawBurstMode: Boolean = false,
+    val rawBurstSeconds: Int = 5,
+    /** Storage the burst needs, as text ("7.9 GB"). */
+    val rawBurstEstimate: String = "",
+    /** Manual exposure in ms and ISO as typed; empty = auto. */
+    val manualExposureMs: String = "",
+    val manualIso: String = ""
 )
 
 internal class CameraActions(
@@ -60,6 +70,10 @@ internal class CameraActions(
     val onRescan: () -> Unit = {},
     val onCvPresetChange: (Boolean) -> Unit = {},
     val onTakeLabelChange: (String, String) -> Unit = { _, _ -> },
+    val onRawBurstModeChange: (Boolean) -> Unit = {},
+    val onRawBurstSecondsChange: (String) -> Unit = {},
+    val onExposureChange: (String) -> Unit = {},
+    val onIsoChange: (String) -> Unit = {},
     val onBannerShown: () -> Unit = {}
 )
 

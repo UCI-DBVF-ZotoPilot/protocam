@@ -51,7 +51,7 @@ internal object DeviceStateProbe {
 /**
  * On the qualified lab device, cellular modem activity makes the HAL drop single
  * sensor frames on device-calibrated rates; with airplane mode on (Wi-Fi may
- * stay on) matched runs lost nothing (EXPERIMENTS.md, "Airplane-mode A/B").
+ * stay on) matched runs lost nothing (docs/experiments.md, "Airplane-mode A/B").
  * Publicly advertised modes are not flagged: they were nearly immune, and no
  * claim is made for other devices.
  */

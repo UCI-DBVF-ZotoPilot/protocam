@@ -41,13 +41,18 @@ internal data class RunOptions(
     /** Start a take automatically once ready and stop it after this long; 0 = off. */
     val autoRecordSeconds: Int = 0,
     /** Take a photo this many seconds after capture is ready; 0 = off. */
-    val autoPhotoAtSeconds: Int = 0
+    val autoPhotoAtSeconds: Int = 0,
+    /** Test only: stall the GPU thread this long every [gpuStressEvery] frames, to provoke drops. */
+    val gpuStressMs: Int = 0,
+    val gpuStressEvery: Int = 0
 ) {
     companion object {
         fun from(intent: Intent) = RunOptions(
             qualifySeconds = intent.getIntExtra("qualify_seconds", 0).coerceAtLeast(0),
             autoRecordSeconds = intent.getIntExtra("auto_record_seconds", 0).coerceAtLeast(0),
-            autoPhotoAtSeconds = intent.getIntExtra("auto_photo_at_seconds", 0).coerceAtLeast(0)
+            autoPhotoAtSeconds = intent.getIntExtra("auto_photo_at_seconds", 0).coerceAtLeast(0),
+            gpuStressMs = intent.getIntExtra("gpu_stress_ms", 0).coerceIn(0, 1_000),
+            gpuStressEvery = intent.getIntExtra("gpu_stress_every", 0).coerceAtLeast(0)
         )
     }
 }

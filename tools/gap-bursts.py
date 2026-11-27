@@ -1,4 +1,4 @@
-"""Burst structure of sensor gaps in test-logs/*.log (see EXPERIMENTS.md, 'Gap burst structure')."""
+"""Burst structure of sensor gaps in test-logs/*.log (see docs/experiments.md, 'Gap burst structure')."""
 import re, glob, math, os, collections
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'test-logs'))
 pat = re.compile(r'Sensor timestamp gap: result=(\d+).*?inferredMissing=(\d+), sinceFirstMs=(\d+).*?frameDurationNs=(\d+)')

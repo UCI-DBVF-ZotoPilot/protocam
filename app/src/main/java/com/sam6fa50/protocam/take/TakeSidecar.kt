@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 /**
  * Builders for the take sidecar JSON (`<take>.json`); the format is
- * documented in `TAKE_FORMAT.md`. Bump [FORMAT_VERSION] when a field changes
+ * documented in `docs/take-format.md`. Bump [FORMAT_VERSION] when a field changes
  * meaning or is removed; adding fields does not need a bump.
  */
 internal object TakeSidecar {

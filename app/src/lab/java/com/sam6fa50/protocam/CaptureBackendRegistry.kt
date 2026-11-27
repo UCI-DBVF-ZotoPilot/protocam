@@ -32,6 +32,10 @@ internal object CaptureBackendRegistry {
     /** Lab-only framework access for the RAW probe. */
     fun labCameraHooks(): LabCameraHooks = LabCameraHooksImpl
 
+    /** The backend whose exact-100 FPS plan drives the UI's RAW10 burst, when this device has it. */
+    fun rawBurstBackend(manager: CameraManager): CaptureBackend? =
+        QualcommCaptureBackend.takeIf { it.isAvailable(manager) }
+
     /** Returns the backend, or a human-readable reason none can be used. */
     fun select(manager: CameraManager, requestedId: String?): BackendSelection {
         if (requestedId != null) {

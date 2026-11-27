@@ -24,5 +24,14 @@
     <string name="label_distance">Distance (m)</string>
     <string name="label_height">Height (m)</string>
     <string name="label_notes">Notes</string>
+    <string name="capture_mode">Capture mode</string>
+    <string name="capture_mode_video">Video (encoded)</string>
+    <string name="capture_mode_raw">RAW10 burst (uncompressed, 100 FPS)</string>
+    <string name="raw_burst_seconds">Burst length (s, 1–10)</string>
+    <string name="raw_burst_detail">About %1$s; replaces the previous RAW sequence</string>
+    <string name="exposure">Exposure</string>
+    <string name="exposure_detail">Blank = auto. Applies to video and RAW bursts.</string>
+    <string name="exposure_ms">Exposure (ms)</string>
+    <string name="iso">ISO</string>
     <string name="cadence_details">Cadence details</string>
 </resources>

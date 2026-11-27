@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -119,7 +121,7 @@ internal fun CameraScreen(
                 sheet = null
                 actions.onRescan()
             }, onCvPresetChange = actions.onCvPresetChange,
-                onTakeLabelChange = actions.onTakeLabelChange, onDismiss = { sheet = null })
+                onTakeLabelChange = actions.onTakeLabelChange, actions = actions, onDismiss = { sheet = null })
         }
     }
 }
@@ -482,6 +484,7 @@ private fun SettingsSheet(
     onRescan: () -> Unit,
     onCvPresetChange: (Boolean) -> Unit,
     onTakeLabelChange: (String, String) -> Unit,
+    actions: CameraActions,
     onDismiss: () -> Unit
 ) {
     SheetScaffold(stringResource(R.string.settings), onDismiss) {
@@ -512,6 +515,8 @@ private fun SettingsSheet(
             }
             Switch(checked = state.cvPreset, onCheckedChange = null, enabled = cvEnabled)
         }
+        CaptureModeFields(state, actions)
+        ExposureFields(state, actions)
         TakeLabelFields(state, onTakeLabelChange)
         Column(
             Modifier
@@ -572,6 +577,89 @@ private fun TakeLabelFields(state: CameraUiState, onChange: (String, String) -> 
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 4.dp)
+        )
+    }
+}
+
+/** Lab: video or a RAW10 burst on Record, and the burst length. */
+@Composable
+private fun CaptureModeFields(state: CameraUiState, actions: CameraActions) {
+    if (!state.rawBurstAvailable) return
+    val enabled = !state.recording
+    Spacer(Modifier.height(12.dp))
+    Text(stringResource(R.string.capture_mode), style = MaterialTheme.typography.bodyLarge)
+    listOf(false to R.string.capture_mode_video, true to R.string.capture_mode_raw).forEach { (raw, label) ->
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clickable(enabled = enabled, role = Role.RadioButton) { actions.onRawBurstModeChange(raw) }
+                .alpha(if (enabled) 1f else 0.45f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(selected = state.rawBurstMode == raw, onClick = null, enabled = enabled)
+            Text(stringResource(label), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
+    if (state.rawBurstMode) {
+        var seconds by remember { mutableStateOf(state.rawBurstSeconds.toString()) }
+        OutlinedTextField(
+            value = seconds,
+            onValueChange = { value ->
+                seconds = value
+                actions.onRawBurstSecondsChange(value)
+            },
+            enabled = enabled,
+            label = { Text(stringResource(R.string.raw_burst_seconds)) },
+            supportingText = { Text(stringResource(R.string.raw_burst_detail, state.rawBurstEstimate)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/** Manual exposure and ISO for video and RAW; empty fields mean auto. */
+@Composable
+private fun ExposureFields(state: CameraUiState, actions: CameraActions) {
+    val enabled = !state.recording
+    Spacer(Modifier.height(12.dp))
+    Text(stringResource(R.string.exposure), style = MaterialTheme.typography.bodyLarge)
+    Text(
+        stringResource(R.string.exposure_detail),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    var exposure by remember { mutableStateOf(state.manualExposureMs) }
+    var iso by remember { mutableStateOf(state.manualIso) }
+    Row(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = exposure,
+            onValueChange = { value ->
+                exposure = value
+                actions.onExposureChange(value)
+            },
+            enabled = enabled,
+            label = { Text(stringResource(R.string.exposure_ms)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 4.dp)
+        )
+        OutlinedTextField(
+            value = iso,
+            onValueChange = { value ->
+                iso = value
+                actions.onIsoChange(value)
+            },
+            enabled = enabled,
+            label = { Text(stringResource(R.string.iso)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 4.dp)
         )
     }
 }

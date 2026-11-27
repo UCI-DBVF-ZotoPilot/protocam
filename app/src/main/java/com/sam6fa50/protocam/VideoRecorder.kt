@@ -94,6 +94,8 @@ internal class VideoRecorder(
     private var waitingForKeyFrame = true
     private val takeStats = EncodedTakeStats()
     private var currentFileName: String? = null
+    /** The encoder's last codec-config buffer (SPS/PPS), a fallback for the track format. */
+    private var codecConfig: ByteArray? = null
     @Volatile private var negotiatedBitRate: Int? = null
 
     /** Statistics of the most recently finished take; null before the first. */
@@ -239,7 +241,7 @@ internal class VideoRecorder(
             )
             muxer = newMuxer
             newMuxer.setOrientationHint(pendingOrientationHint)
-            trackIndex = newMuxer.addTrack(format)
+            trackIndex = newMuxer.addTrack(trackFormat(format))
             newMuxer.start()
             listener.onRecordingStarted()
             Log.d(
@@ -253,6 +255,38 @@ internal class VideoRecorder(
             listener.onRecorderError("Unable to start recording", error)
             Log.e(TAG, "> Unable to start recording", error)
         }
+    }
+
+    /**
+     * The track format for the muxer: the encoder's output format, with
+     * `csd-0`/`csd-1` filled from the codec-config buffer when it has none.
+     * Logs which, since a track without them cannot be finalized.
+     */
+    private fun trackFormat(format: MediaFormat): MediaFormat {
+        val hasCsd = format.containsKey("csd-0")
+        val config = codecConfig
+        val result = if (!hasCsd && config != null) {
+            MediaFormat(format).apply {
+                if (encoder.codec == EncoderSettings.VideoCodec.HEVC) {
+                    setByteBuffer("csd-0", ByteBuffer.wrap(config))
+                } else {
+                    CodecConfig.avcCsd(config)?.let { (sps, pps) ->
+                        setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+                        setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+                    }
+                }
+            }
+        } else {
+            format
+        }
+        fun size(key: String) = if (result.containsKey(key)) result.getByteBuffer(key)?.remaining() else null
+        Log.d(
+            TAG,
+            "> Muxer track: csd-0=${size("csd-0")}B, csd-1=${size("csd-1")}B, " +
+                    "source=${if (hasCsd) "format" else if (result !== format) "codec-config" else "missing"}, " +
+                    "codecConfig=${config?.size}B"
+        )
+        return result
     }
 
     private fun writeSampleLocked(buffer: ByteBuffer, info: MediaCodec.BufferInfo) {
@@ -377,6 +411,15 @@ internal class VideoRecorder(
             info: MediaCodec.BufferInfo
         ) {
             try {
+                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                    codec.getOutputBuffer(index)?.let { buffer ->
+                        buffer.position(info.offset)
+                        buffer.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size).also { buffer.get(it) }
+                        synchronized(stateLock) { codecConfig = bytes }
+                        Log.d(TAG, "> Encoder codec config: ${bytes.size} bytes")
+                    }
+                }
                 if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                     val window = encoderMeter.add(info.presentationTimeUs * 1_000L)
                     if (window != null) {

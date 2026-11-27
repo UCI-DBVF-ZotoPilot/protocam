@@ -402,7 +402,7 @@ mechanism is unproven.
 **Disposition.** Temporal qualification of every calibrated rate is **open**.
 The qualification store records these modes as `SMOKE_WORKING` with the loss
 noted, never as `TEMPORALLY_QUALIFIED`, and the UI shows `LOST n` next to the
-guarantee class. Next experiments are listed in `CODEX_HANDOFF.md`.
+guarantee class. Next experiments are listed in `docs/history/codex-handoff.md`.
 
 Two further matched runs: a request batch of 2 at 100 FPS still lost 18 of
 5,769 slots (batch size alone does not confer immunity), and an otherwise
@@ -850,7 +850,7 @@ modes do not, so a start-of-frame is lost. The paging-like periods (1.28 s
 and 2.56 s) suggest receive-only idle wake-ups, not transmission, which
 argues against RF interference from the transmitter. But board-level RF
 pickup, and camera-HAL software latency on shared CPUs, are not yet excluded.
-Tests that would separate these are listed in `CODEX_HANDOFF.md`.
+Tests that would separate these are listed in `docs/history/codex-handoff.md`.
 
 **What this means for users of the lab build.** For gap-free calibrated
 capture, enable airplane mode (Wi-Fi may stay on). Otherwise expect episodic
@@ -1001,3 +1001,128 @@ mode on (every QUAL line), and the APK with the contrast-curve fallback.
 locked at 0.15 D. For distant targets (a drone at 9 m), pass
 `--ef focus_diopters 0` (infinity) instead of trusting convergence. This is
 an assumption from the numbers, not a measured blur.
+
+## Take sidecar, first device take (2026-11-19)
+
+Run `test-logs/p04_take.log`, files in `test-logs/takes/ProtoCam/`. Lab,
+camera 2, 1280x720 to 1280x800 (GPU), 100 FPS, CV preset,
+`take_labels 'beacon=off;notes=p04_sidecar_test'`, automated 20 s take,
+airplane mode on, Bluetooth on.
+
+**The take stopped after 2.22 s (222 samples), not 20 s.**
+- The activity was stopped about 10:30:00.4: a display change, the camera
+  closed, `QUAL kind=end`. It restarted at 10:30:04.4.
+- The cause was a phone alarm ringing (the user confirmed): the alarm
+  screen took the foreground and stopped the activity. Field takes should
+  have alarms and do-not-disturb exceptions off.
+- The sidecar was still written, which exercises the stop-by-lifecycle path.
+
+**Measured from the sidecar:**
+- **Files:** all four were written within 80 ms of the MP4 being saved:
+  JSON 4.6 KB, frames 20 KB, drops 98 B, IMU 199 KB.
+- **Frames:**
+  - 222 of 222 samples matched their capture result; 4 results matched no
+    sample (captured before the first keyframe).
+  - 0 missing slots, so `_drops.csv` has only its header.
+  - Sensor deltas were 9,999,948-10,000,052 ns.
+  - Result latency (arrival minus sensor timestamp) was 35.9 ms median,
+    32.5-42.5 ms.
+- **Clock:** `cameraTimestampSource=realtime`, so camera, IMU and arrival
+  times share the boot-time clock. `take-join.py` joined them with no offset.
+- **IMU** (STMicro LSM6DSV gyro and accelerometer, `minDelay` 2,084 µs):
+  1,057 gyro and 1,055 accelerometer samples over 2.25 s, about 470 Hz. The
+  game and plain rotation vectors arrived at about 200 and 230 Hz. 219 of
+  222 frames got interpolated gyro data. The first 3 frames (about 30 ms,
+  the camera-to-encoder latency) predate the IMU log, which starts when
+  recording is requested.
+- **Encoder:** 55.9 Mbps measured against 61.44 negotiated (0.910), with
+  `keyFrameIndices=[0]`.
+- **ISP over 226 result frames:** NR, edge and EIS off; tonemap 0 (contrast
+  curve); OIS 1 (on); AWB lock never true. AE locked for the last 81 frames
+  at 8 ms and ISO 1787, with focus locked at 0.954 D.
+- **Labels and state:** `atStart` and `atStop` both held
+  `beacon=off, notes=p04_sidecar_test`. The device state recorded airplane
+  mode on, Wi-Fi off, Bluetooth on, USB power, 26%, 25.9 °C, thermal 0.
+
+**Still to do:**
+- a full-length take (P0-1's 60 s, or P0-2's 7 minutes);
+- an IMU pre-roll, if the first 30 ms matter.
+
+### 60 s rerun: the MP4 failed to finalize (2026-11-19)
+
+Run `test-logs/p04_take60.log`: same setup, labels
+`beacon=off;notes=p04_take60`, a 60 s automated take, airplane mode on.
+
+**Measured:**
+- **Take:** it ran the full length. 5,998 samples and 459.7 MB in 59.98 s:
+  61.31 Mbps measured against 61.44 negotiated (ratio 0.998),
+  `keyFrames=1 at [0]`.
+- **ISP:** NR, edge and EIS off in all 6,167 frames; OIS on; AE held at
+  8 ms, ISO 2381 for 5,867 frames; focus locked at 1.547 D.
+- **No interruption:** no activity stop during the take. The automation
+  timer stopped it. The user's second alarm went off after the run.
+- **Finalize failed:** `MediaMuxer.stop()` threw `IllegalStateException`
+  ("muxer would have stopped already"). The media log (`adb logcat -d -s
+  MPEG4Writer:* MediaMuxer:* MediaMuxer-JNI:*`) shows `MPEG4Writer: Missing
+  codec specific data`, then "Video track stopped with an error" and
+  `stop() err: -1007`.
+- **Consequence:** the recorder deleted the unfinalized file, and the take
+  session skipped the sidecar ("no saved video").
+
+**Cause, inferred and not proven:** the track format given to
+`MediaMuxer.addTrack` had no SPS/PPS (`csd-0`/`csd-1`). The log line showing
+the encoder's output format is missing from the dump again (startup lines
+are lost, as in `p01_cv`), so this cannot be confirmed. Three earlier CV
+takes with the same settings finalized normally (`p01_cv`, `p01_cv_b`,
+`p04_take`).
+
+**Fix:**
+- The recorder now keeps the encoder's `BUFFER_FLAG_CODEC_CONFIG` buffer.
+  When the output format has no `csd-0`, it fills `csd-0`/`csd-1` from it,
+  using a tested Annex B SPS/PPS split (`CodecConfig`).
+- It logs a short `Muxer track: csd-0=…B, csd-1=…B, source=format|codec-config|missing`
+  line at each take start, so the next failure shows which case happened.
+- Not yet run on the phone.
+
+### 60 s rerun with the codec-config fallback: saved (2026-11-19)
+
+Run `test-logs/p04_take60b.log`, files in `test-logs/takes/ProtoCam/`.
+Same setup, labels `beacon=off;notes=p04_take60b`, airplane mode on,
+Bluetooth on, fixed APK.
+
+**Measured:**
+- **Muxer:** `Muxer track: csd-0=22B, csd-1=9B, source=format,
+  codecConfig=31B`. The encoder's output format carried the SPS/PPS this
+  time, so the fallback was not exercised. The `p04_take60` failure stays
+  unexplained; the new line will name the case if it recurs.
+- **Take:**
+  - 6,001 samples in 60.01 s, 59.6 Mbps measured against 61.44 negotiated
+    (0.970), `keyFrameIndices=[0]`.
+  - MP4 check: 0 PTS gaps, every delta 10.000 ms.
+- **Sidecar:**
+  - 6,001 of 6,001 samples matched results (9 unmatched, from before the
+    first keyframe), 0 missing slots, `resultsCoverTake=true`.
+  - IMU: 28,162 gyro and 28,162 accelerometer samples over 60.09 s
+    (468.7 Hz), plus 12,017 game-rotation and 14,076 rotation samples.
+  - `take-join.py`: camera clock realtime; 5,996 of 6,001 frames have gyro
+    data (the first 5 predate the IMU log).
+- **ISP:** NR, edge and EIS off; OIS on in all 6,010 frames. AE held at
+  8 ms and ISO 2722, `heldConstant=true`.
+
+**An unplanned take at 10:36:13** (`ProtoCam_20261119_103613_973_…`, on the
+previous APK):
+- When the user returned to ProtoCam from recents after the alarm, Android
+  redelivered the last launch intent. Its `auto_record_seconds 60` and its
+  labels (`notes=p04_take60`) recorded a second 60 s take nobody asked for.
+- That take saved normally: 5,998 samples, 0 missing, 61.26 Mbps, one
+  keyframe, IMU at 468 Hz.
+- Its audit reported `heldConstant=false`: in the frame where AE locked,
+  manual focus had not landed yet (1.664 D, then 1.620 D for the rest).
+
+**Fixes, gate passed, not yet run on the phone:**
+- Launch extras are ignored when the activity starts with
+  `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY` (reopened from recents).
+- The audit counts focus as held only on frames reporting AF off.
+
+**P0-4 acceptance:** frames, the per-frame CSV and IMU samples join on the
+sensor clock with a Python script, and the clock base is documented. Met.

@@ -22,6 +22,7 @@ import android.view.Surface
 import com.sam6fa50.protocam.cv.IspControlApplier
 import com.sam6fa50.protocam.cv.frameDurationNs
 import com.sam6fa50.protocam.gpu.GlTransformPipeline
+import com.sam6fa50.protocam.gpu.GpuStress
 import com.sam6fa50.protocam.take.TakeLabels
 import com.sam6fa50.protocam.take.TakeSession
 import java.util.concurrent.Executor
@@ -153,6 +154,10 @@ internal class CameraSessionController(
         get() = videoRecorder != null && captureReady
 
     // ---------------------------------------------------------------- public
+
+    /** No camera device is open or closing (another client may open it now). */
+    val isCameraClosed: Boolean
+        get() = state == CameraState.CLOSED && cameraDevice == null
 
     fun setWanted(wanted: Boolean) {
         cameraWanted = wanted
@@ -579,7 +584,9 @@ internal class CameraSessionController(
                 fps = fps,
                 effectiveFps = plan.effectiveFps,
                 sourceFov = sourceFov,
-                listener = gpuListener
+                listener = gpuListener,
+                stress = cfg.options.takeIf { it.gpuStressMs > 0 && it.gpuStressEvery > 0 }
+                    ?.let { GpuStress(it.gpuStressMs, it.gpuStressEvery) }
             )
             gpuPipeline = pipeline
             resources.register(ReleaseStage.GPU_PIPELINE, "gpu-pipeline") { pipeline.release() }

@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$adb = '%USERPROFILE%\AppData\Local\Android\Sdk\platform-tools\adb.exe'
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'   # default Android Studio SDK location
 $root = Split-Path -Parent $PSScriptRoot
 $logDir = Join-Path $root 'test-logs'
 New-Item -ItemType Directory -Force $logDir | Out-Null

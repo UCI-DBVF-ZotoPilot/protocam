@@ -85,7 +85,7 @@ only the sample columns. `cadence.resultsCoverTake` says which case applies.
 | `x`, `y`, `z`, `w` | Values in the device coordinate frame (`w` only for rotation vectors). |
 | `accuracy` | `SensorManager.SENSOR_STATUS_*`. |
 
-Samples arrive at the fastest rate the device allows. The rates achieved
+Samples arrive at the fastest rate the device allows (about 470 Hz for the gyroscope and accelerometer on the OnePlus CPH2749, lab build; Play caps at 200 Hz). Logging starts when recording is requested, so the first few frames (about 30 ms, the camera-to-encoder latency) can predate the first IMU sample. The rates achieved
 are in `imu.sensors[].samples` over the take's span.
 
 ## `<take>.json`

@@ -2,7 +2,7 @@
 
 Scope: every Kotlin source in `main`, `lab`, `play`, `test`, `testLab`,
 `androidTest`; the native prototype; resources; the manifest; Gradle files;
-and the scripts in `tools\`. Brief: [CLEANUP_AND_ROADMAP_PROMPT.md](CLEANUP_AND_ROADMAP_PROMPT.md).
+and the scripts in `tools\`. Brief: [docs/history/cleanup-and-roadmap-prompt.md](history/cleanup-and-roadmap-prompt.md).
 Source snapshot taken before any change: `snapshots\pre-cleanup-src.zip`. Git
 history starts at the baseline commit, which already includes A1.
 
@@ -67,12 +67,12 @@ Section B lists no-risk changes, applied in batches.
 | ID | What | Loses | Keeps | Risk | Status |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Remove `DiagnosticSession`/`DiagnosticHost`, `RegularTimingDiagnostic` (`high_speed_fps 0`), lab `QualcommRegularSessionDiagnostic` (`regular_vendor_path`), both `FlavorDiagnostics`, `CameraDiagnostics` (text capability report), `CaptureConfig.diagnostic`, and MainActivity's `regularDiagnosticCameraId` path. | Re-running two negative results (regular session 60 FPS; vendor regular path 29.7 FPS) and the full stream/vendor-key text dump. | `dump_catalog` (legal modes, guarantees, encoder limits). | real (lab only) | done |
-| A2 | Remove experiment switches whose questions are answered: `private_reader`, `native_reader`, `keep_result_callback` (subsumed by `qualify_seconds`), `ae_lock`, `antibanding_off`, `manual_ae`, `minimal_realtime_controls`, `ae_compensation`, `request_batch_size`, `cpu_keepalive_threads`. With `native_reader` goes the JNI `AImageReader` prototype (`experimental/nativecapture`, `cpp/`, `Android.mk`, NDK config); the Play APK currently ships its `.so`. | Re-running the exclusion matrix in `EXPERIMENTS.md` without restoring code from the snapshot. | `qualify_seconds`, `auto_record_seconds`, `auto_photo_at_seconds` (used by `tools\`). | real (lab only) | done |
+| A2 | Remove experiment switches whose questions are answered: `private_reader`, `native_reader`, `keep_result_callback` (subsumed by `qualify_seconds`), `ae_lock`, `antibanding_off`, `manual_ae`, `minimal_realtime_controls`, `ae_compensation`, `request_batch_size`, `cpu_keepalive_threads`. With `native_reader` goes the JNI `AImageReader` prototype (`experimental/nativecapture`, `cpp/`, `Android.mk`, NDK config); the Play APK currently ships its `.so`. | Re-running the exclusion matrix in `docs/experiments.md` without restoring code from the snapshot. | `qualify_seconds`, `auto_record_seconds`, `auto_photo_at_seconds` (used by `tools\`). | real (lab only) | done |
 | A3 | Remove lab strategies `qualcomm_session_exact` (P1) and `qualcomm_vendor_only` (P2), and the lab sweep extras `dynamic_fps_flag`, `vendor_frame_override`, `vendor_frame_duration_ns`, `force_sensor_mode`, `exact_fps_range`. | Regression re-runs of the two failed strategies and calibration sweeps. | The proven `qualcomm_hidden` sequence, unchanged, including the single hidden-API call. | real (lab only) | done |
 | A4 | `android:allowBackup="false"` and delete the template `backup_rules.xml` / `data_extraction_rules.xml`. The only app data is the per-device-keyed observation store, which is pointless to restore elsewhere. | Cloud backup of that store. | — | low | done |
 
 Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
-`EXPERIMENTS.md` keeps the results.
+`docs/experiments.md` keeps the results.
 
 ## B. No-risk and low-risk changes
 
@@ -129,7 +129,7 @@ Every removed capability stays recoverable from `snapshots\pre-cleanup-src.zip`.
 | C1 | `MainActivity` is still ~1,270 lines: launch-extra parsing, preview geometry, photo capture, and selector binding could each be their own class. | The UI refresh replaces most of this file; restructuring it now would be churn. Phase 2 should start from a launch-request parser and a preview-geometry controller. | partly (Phase 2: `LaunchRequest` and all UI state extracted; preview geometry and photo glue still live in `MainActivity`, 1,133 lines) |
 | C2 | `photoButton.isEnabled` doubles as the "photo in progress" flag; `uiLayoutReport` exists only because screen captures are off. | Both belong to the UI redesign. | done (Phase 2: explicit `photoBusy` flag; `uiLayoutReport` replaced by Roborazzi renders) |
 | C3 | `GlTransformPipeline` (900 lines) mixes EGL/session plumbing, the shader, snapshot readback, and the test-pattern probe. | Split when emulation passes are added, so the split follows real requirements (multi-pass, per-pass parameters). | 3 |
-| C4 | GPU path at public 120 FPS gets 60 FPS; GPU-path photo can drop a frame. | Product defects, not cleanup (see `CODEX_HANDOFF.md`). | 3 |
+| C4 | GPU path at public 120 FPS gets 60 FPS; GPU-path photo can drop a frame. | Product defects, not cleanup (see `docs/history/codex-handoff.md`). | 3 |
 
 ## D. Reviewed and kept
 
@@ -175,7 +175,7 @@ Smaller items:
 - **Duplicated helpers:** value formatting, format names, backend selection.
 - **Unhandled probe lifecycle:** two correctness gaps in how the RAW probe
   starts and stops.
-- **Docs:** `README.md` and `CODEX_HANDOFF.md` predate profiles and RAW.
+- **Docs:** `README.md` and `docs/history/codex-handoff.md` predate profiles and RAW.
 
 ## P2-A. Decisions (lab capability removals)
 
@@ -190,7 +190,7 @@ Smaller items:
 | --- | --- | --- | --- | --- | --- |
 | P2-S1 | `RawProbe.kt` (whole file) | Split into: a `RawCapture` session (backend plan; forced, public or regular path; private outputs and encoder; recorder; per-frame metadata; `QUAL kind=raw`); the statistics and DNG sampler; and the lab-only configure-only diagnostic. Cadence tracking reuses one small tracker instead of 14 counters. This is the base for checkpoint A2 (RAW mode in the UI). | real | Rerun B1 (300 frames), B2 (ring), B3 (shading) and X0/X3 with identical evidence lines. | pending |
 | P2-S2 | `MainActivity.kt:535-760` (selection, outputs), `:583` (profile), `:940` (automation), `:1048-1180` (preview geometry) | Extract a pure `CaptureSelection` state holder (catalog, choice, output options, `resolveOutput`, `onSelect`); a `ProfileRepository` (built-in, file, extras); `PreviewGeometryController`; and the automation runner. The activity keeps lifecycle and wiring. The new UI binds to `CaptureSelection`, and a profile choice becomes a normal selector. | real | Unit tests for `CaptureSelection`; orientation matrix (24 runs); lab 100 FPS and Play default smoke. | pending |
-| P2-S3 | `gpu/GlTransformPipeline.kt` | Split into an EGL core, a geometry pass, a photometric pass, stats, snapshot reader and preview probe. Shader sources move to `gpu/Shaders.kt`. The photometric pass takes all its uniforms from `PhotometricSettings`, so 3d adds stages without touching EGL code. | real | 3b T1–T3 again (pattern probe, 20 s timing, profile) with the same GPU times ±10%. Adds the golden-image test (P2-T1). | pending |
+| P2-S3 | `gpu/GlTransformPipeline.kt` | Split into an EGL core, a geometry pass, a photometric pass, stats, snapshot reader and preview probe. Shader sources move to `gpu/Shaders.kt`. The photometric pass takes all its uniforms from `PhotometricSettings`, so 3d adds stages without touching EGL code. | real | 3b T1–T3 again (pattern probe, 20 s timing, profile) with the same GPU times ±10%. Adds the golden-image test (P2-T1). | **partial 2026-11-19** (with handoff P0-2): `EglCore`, `Shaders`, `GpuTimer` and `GpuFrameStats` (per-phase timing, slow-frame causes) extracted, and the sampled `glFinish` removed (pipeline 1,129 to 841 lines). Still to do: the snapshot reader and preview probe, a separate photometric pass, and the golden test. |
 
 ## P2-B. No-risk and low-risk changes
 
@@ -199,7 +199,7 @@ Smaller items:
 | P2-B1 | `lab/ConfigureOnlyProbe.kt` | Rename to `LabCameraHooksImpl`: it now also builds forced high-speed sessions. Merge the two class-hierarchy reflection walks (`findMethod`, `field`) into one helper. Update the DEX-audit marker list in the same change. | none | done (DEX-audit marker renamed with it) |
 | P2-B2 | `CapabilityProbe.kt:155` `describe`, `:170` `formatName`; `RawProbe.kt:834` `describe` | One shared camera-value formatter; format names come from `RawFormats.name`, extended with the non-RAW formats. | none (log text identical) | done (`CameraValues`; `RawFormats.name` delegates) |
 | P2-B3 | `RawProbe.kt:376-379` `targetRange` | Remove the `plan` branch: `buildRequest` already prefers the planned range, so it cannot be reached. | none | rejected: the branch is reachable. `createEncoder` calls `targetRange` after the plan exists, and it is the encoder rate there. |
-| P2-B4 | `lab/` and `play/` `CaptureBackendRegistry.select` | One `CaptureBackends.select(backends, manager, requestedId)` in `main`; the flavor registries pass their lists. Messages unchanged. | none | rejected: about 15 lines saved, but keeping Play's documented message (quoted in `EXPERIMENTS.md`) would need a message hook. Two small explicit flavor objects are clearer. |
+| P2-B4 | `lab/` and `play/` `CaptureBackendRegistry.select` | One `CaptureBackends.select(backends, manager, requestedId)` in `main`; the flavor registries pass their lists. Messages unchanged. | none | rejected: about 15 lines saved, but keeping Play's documented message (quoted in `docs/experiments.md`) would need a message hook. Two small explicit flavor objects are clearer. |
 | P2-B5 | `RawProbe.kt:187-208` | The frame-cadence and image-cadence counters (first, last, min, max, ×2) become one `DeltaTracker` used twice; it is pure and tested. Folds into P2-S1 if that is taken. | none | pending |
 
 ## P2-C. Correctness
@@ -228,8 +228,8 @@ Smaller items:
 
 | ID | Change | Status |
 | --- | --- | --- |
-| P2-D1 | `README.md` and `CODEX_HANDOFF.md`: add emulation profiles, the two-pass GPU stage, the RAW probe, recorder and launch extras, the Python tools, and the lab hooks, describing the code as it is after this pass. | pending |
-| P2-D2 | `CLEANUP_AND_ROADMAP_PROMPT.md` is over 1,000 lines mixing the brief, device results and the roadmap. Split it: `ROADMAP.md` (objectives, readiness, checkpoint, next steps) and device results appended to `EXPERIMENTS.md`, linked both ways. | pending |
+| P2-D1 | `README.md` and `docs/history/codex-handoff.md`: add emulation profiles, the two-pass GPU stage, the RAW probe, recorder and launch extras, the Python tools, and the lab hooks, describing the code as it is after this pass. | pending |
+| P2-D2 | `docs/history/cleanup-and-roadmap-prompt.md` is over 1,000 lines mixing the brief, device results and the roadmap. Split it: `ROADMAP.md` (objectives, readiness, checkpoint, next steps) and device results appended to `docs/experiments.md`, linked both ways. | pending |
 
 ## P2-U. Kept for the UI overhaul (not changed in this pass)
 

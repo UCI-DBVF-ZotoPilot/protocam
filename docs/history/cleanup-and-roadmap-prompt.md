@@ -1221,10 +1221,10 @@ How it overlaps with emulation:
 | Item | What | Status | Depends on |
 | --- | --- | --- | --- |
 | P0-1 | CV capture preset (encoder plus ISP, applied values logged) | **Device-checked 2026-11-19** (EXPERIMENTS.md, `p01_cv_b`): LOST 0 in airplane mode, NR, edge and EIS off, sampled sRGB curve honoured, 3A held, one keyframe, bitrate ratio 0.933. Open: OIS stays ON, AWB lock not reported, AF lock follows whatever is near (use `focus_diopters 0` for distance) | — |
-| P0-4 | Per-take sidecar JSON, per-frame CSV, labels | **Code done 2026-11-19, not run on the phone**: `take/` package, TAKE_FORMAT.md, `tools/take-join.py`; drop provenance per gap (part of P0-2) | P0-1 (keeps per-frame results) |
-| P0-2 | Drop provenance (HAL skip vs GPU-stage drop) and fewer GPU drops | after P0-4 | GPU split (P2-S3) |
+| P0-4 | Per-take sidecar JSON, per-frame CSV, labels | **Device-checked 2026-11-19** (`p04_take`; the take was cut to 2.2 s by a phone alarm): 4 files, 222/222 frames matched, clock realtime, joined with no offset; drop provenance per gap (part of P0-2). 60 s takes `p04_take60b` and an unplanned one: 6,001/6,001 and 5,998/5,998 frames matched, 0 missing, IMU joined. One 60 s take (`p04_take60`) failed to finalize (missing SPS/PPS, cause open; fallback and log line added) | P0-1 (keeps per-frame results) |
+| P0-2 | Drop provenance (HAL skip vs GPU-stage drop) and fewer GPU drops | **Code done 2026-11-19, not run on the phone**: per-gap provenance in the sidecar (P0-4), per-phase GPU timing with slow-frame causes in QUAL and `GPU slow frame` lines, `glFinish` removed from the hot path, test stalls via `gpu_stress_ms`/`gpu_stress_every` | GPU split (P2-S3, partly done) |
 | P0-3 | Lossless Y8 burst from the GPU path; RAW10 ROI ring | after P0-2 | GPU split; recorder design reused |
-| P1-3 | IMU log on the sensor clock | **Code done with P0-4, not run on the phone** | — |
+| P1-3 | IMU log on the sensor clock | **Device-checked 2026-11-19**: gyro and accelerometer at about 470 Hz on the camera's clock; the first 30 ms of frames predate the log (no pre-roll) | — |
 | P1-4 | Calibration capture helper | with P0-4 | P0-1 plus sidecar |
 | P1-2 | GPU-path file-size inflation | device measurement only | P0-1 (take bitrate line) |
 | P1-1 | ESP32 beacon BLE bridge | **decision**: lab-only? needs the Bluetooth permissions | firmware flashed |
@@ -1278,3 +1278,59 @@ beacon session):
   - NR, edge and stabilization off in every frame;
   - `heldConstant=true`;
   - `LOST 0`.
+
+## Handoff: RAW10 and 1280x800 from the UI (received 2026-11-20)
+
+**Why:** the payload-detection session lost most of its signal to
+compression. 8 Mbps H.264 kept 7-33% of the detector's score, and intra-only
+MJPEG lost 60-70% on 1-3 px LEDs. The real clips were H.264 MP4s. RAW10 at
+exactly 100 FPS worked only through adb extras.
+
+**Built 2026-11-20 (gate passed, not yet run on the phone):**
+- **Settings, Capture mode** (lab only, shown when the lab hooks and the
+  vendor plan are available):
+  - **Video (encoded)** or **RAW10 burst (uncompressed, 100 FPS)**, with the
+    burst length 1-10 s.
+  - Record then closes the video session, waits for the camera to close, and
+    runs the adb recipe: forced high-speed session, `qualcomm_hidden` plan
+    from the lab registry, 1280x720 private output plus encoder, RAW10,
+    `record_frames = 100 x seconds`, at most 1,000.
+  - While it runs, the headline shows frames written, dropped, the largest
+    sensor gap and free space. When it ends, the final counts appear as a
+    banner and video reopens.
+- **Exposure (ms) and ISO** fields in Settings, shared by video (through the
+  ISP controls) and RAW bursts; blank means auto. Launch extras still win.
+- **Sequence header:** `header.txt` gains `trigger=ui-raw10-burst`,
+  `burstSeconds`, `labels` and `deviceState`; it already carries the
+  requested exposure and ISO and the plan.
+- **Play is unaffected:** `CaptureBackendRegistry.rawBurstBackend` returns
+  null there. The DEX audit caught the backend name in the first draft; it
+  now lives only in the lab registry.
+
+**Already there:** a **1280x800** output is offered by the Output chip (GPU
+path) whenever the encoder supports it, for example 1280x720 to 1280x800 on
+camera 2 at 100 FPS. All the CV-preset device takes used it.
+
+**Differences from the adb recipe:**
+- DNG saving is off for UI bursts (`saveDng=false`), to keep the stats
+  thread free during a recording.
+- There is no live preview during a burst: the private output stays an
+  ImageReader. Aim with the video preview first.
+
+**Decision reported, not built: an on-device 1280x800 RAW window.**
+- A 1280x800 crop of the 4096x3072 sensor sees about a third of the width:
+  roughly a 23° HFOV against the OV9281's 70°.
+- Matching the OV9281 needs a 3x bin plus a crop, which belongs offline in
+  `raw-sequence-convert.py`, keeping the full RAW.
+- The only reason to window on the phone is storage. Full RAW10 writes about
+  1.57 GB/s, so 10 s is about 15.9 GB.
+- A binned 1365x1024 window would be about 1/9 of the data, allowing
+  roughly 90 s takes. That needs a vendor binning mode or CPU binning at
+  100 FPS (A5 in the checkpoint), neither of which is proven.
+
+**Open:**
+- device runs: a 5-10 s burst with 0 drops from the UI, a 1280x800 video
+  take from the UI, and manual exposure from the UI;
+- RAW sequences live in app storage, so copying them to the PC uses
+  `adb shell run-as` (a deliberate, user-confirmed step);
+- a live preview during bursts.

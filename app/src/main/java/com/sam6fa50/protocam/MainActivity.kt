@@ -52,6 +52,8 @@ import kotlin.concurrent.thread
 import androidx.core.content.edit
 import com.sam6fa50.protocam.cv.CapturePreset
 import com.sam6fa50.protocam.cv.CapturePresets
+import com.sam6fa50.protocam.cv.IspControls
+import com.sam6fa50.protocam.raw.RawBurstSettings
 import com.sam6fa50.protocam.take.TakeLabels
 
 /**
@@ -70,6 +72,12 @@ class MainActivity : ComponentActivity() {
         private const val SETTINGS_PREFS = "protocam_settings"
         private const val PREF_CV_PRESET = "cv_preset"
         private const val PREF_TAKE_LABELS = "take_labels"
+        private const val PREF_RAW_BURST_MODE = "raw_burst_mode"
+        private const val PREF_RAW_BURST_SECONDS = "raw_burst_seconds"
+        private const val PREF_EXPOSURE_NS = "manual_exposure_ns"
+        private const val PREF_ISO = "manual_iso"
+        private const val CAMERA_CLOSE_WAIT_MS = 3_000L
+        private const val SETTINGS_APPLY_DELAY_MS = 800L
         private const val TAG = "ProtoCam"
         private const val MAX_AUTOMATIC_FALLBACKS = 2
         private const val PROFILE_DIR = "profiles"
@@ -129,6 +137,17 @@ class MainActivity : ComponentActivity() {
     private var cvPresetSetting = false
     /** Operator labels for take sidecars; read by the encoder thread at take end. */
     @Volatile private var takeLabels = TakeLabels()
+
+    // RAW10 burst mode (lab) and manual exposure, from the settings sheet.
+    private val uiHandler by lazy { Handler(mainLooper) }
+    private val settingsApplyToken = Any()
+    private var rawBurstMode = false
+    private var rawBurstSeconds = RawBurstSettings.DEFAULT_SECONDS
+    private var rawBurstBackend: CaptureBackend? = null
+    private var rawBurstRunning = false
+    private var burstProbe: RawProbe? = null
+    private var manualExposureNs: Long? = null
+    private var manualIso: Int? = null
     private var recordingRequestedByUser = false
     private var recordingSinceMs: Long? = null
     private var finalizingRecording = false
@@ -201,8 +220,21 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
         cvPresetSetting = prefs.getBoolean(PREF_CV_PRESET, false)
         takeLabels = TakeLabels.parse(prefs.getString(PREF_TAKE_LABELS, null))
+        rawBurstMode = prefs.getBoolean(PREF_RAW_BURST_MODE, false)
+        rawBurstSeconds = prefs.getInt(PREF_RAW_BURST_SECONDS, RawBurstSettings.DEFAULT_SECONDS)
+            .coerceIn(RawBurstSettings.MIN_SECONDS, RawBurstSettings.MAX_SECONDS)
+        manualExposureNs = prefs.getLong(PREF_EXPOSURE_NS, 0L).takeIf { it > 0L }
+        manualIso = prefs.getInt(PREF_ISO, 0).takeIf { it > 0 }
         manager = getSystemService(CameraManager::class.java)
-        launch = LaunchRequest.from(intent)
+        launch = if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            // Reopened from recents: Android redelivers the last launch
+            // intent, which would rerun its automation (an unplanned 60 s
+            // take on 2026-11-19). Start as a plain launch instead.
+            Log.i(TAG, "> Launched from recents; ignoring the previous launch extras")
+            LaunchRequest.from(Intent())
+        } else {
+            LaunchRequest.from(intent)
+        }
         applyLaunchLabels()
         qualificationStore = CaptureQualificationStore.create(this)
         if (launch.rescanModes) {
@@ -253,6 +285,10 @@ class MainActivity : ComponentActivity() {
             onRescan = ::rescanModes,
             onCvPresetChange = ::setCvPreset,
             onTakeLabelChange = ::setTakeLabel,
+            onRawBurstModeChange = ::setRawBurstMode,
+            onRawBurstSecondsChange = ::setRawBurstSeconds,
+            onExposureChange = ::setManualExposure,
+            onIsoChange = ::setManualIso,
             onBannerShown = { ui = ui.copy(banner = null) }
         )
         enableEdgeToEdge()
@@ -334,7 +370,8 @@ class MainActivity : ComponentActivity() {
             RECEIVER_NOT_EXPORTED
         )
         refreshAirplaneMode()
-        controller.setWanted(true)
+        // A running RAW burst owns the camera; the video session resumes after it.
+        if (!rawBurstRunning) controller.setWanted(true)
     }
 
     private fun refreshAirplaneMode() {
@@ -348,6 +385,8 @@ class MainActivity : ComponentActivity() {
         unregisterReceiver(airplaneModeReceiver)
         controller.stopRecording()
         controller.setWanted(false)
+        // A burst ends with the activity; the recording keeps what it has.
+        if (rawBurstRunning) rawProbe?.cancel()
         super.onStop()
     }
 
@@ -428,7 +467,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startRawProbe(request: RawProbeRequest) {
+    private fun startRawProbe(
+        request: RawProbeRequest,
+        backendOverride: CaptureBackend? = null,
+        headerExtras: Map<String, String> = emptyMap(),
+        onDone: () -> Unit = {}
+    ) {
         if (!hasCameraPermission()) {
             setHeadline("RAW probe needs the camera permission")
             return
@@ -442,7 +486,7 @@ class MainActivity : ComponentActivity() {
         val (settings, problems) = CaptureBackendRegistry.rawVendorSettings(request.vendorSpec)
         problems.forEach { problem -> Log.w(TAG, "> RAW vendor: $problem") }
         // `--es capture_backend qualcomm_hidden` drives the forced high-speed plan.
-        val probeBackend = launch.backendId?.let { id ->
+        val probeBackend = backendOverride ?: launch.backendId?.let { id ->
             when (val selection = CaptureBackendRegistry.select(manager, id)) {
                 is BackendSelection.Selected -> selection.backend
                 is BackendSelection.Unavailable -> {
@@ -458,11 +502,13 @@ class MainActivity : ComponentActivity() {
             File(filesDir, "raw"),
             CaptureBackendRegistry.labCameraHooks(),
             probeBackend,
-            deviceState = { DeviceStateProbe.snapshot(this) }
+            deviceState = { DeviceStateProbe.snapshot(this) },
+            headerExtras = headerExtras
         ) { summary ->
             runOnUiThread {
                 rawProbe = null
                 if (!destroyed) setHeadline(summary)
+                onDone()
             }
         }
         rawProbe = probe
@@ -472,6 +518,8 @@ class MainActivity : ComponentActivity() {
     private fun onCatalogReady(selectedBackend: CaptureBackend, detectedCatalog: ModeCatalog) {
         backend = selectedBackend
         catalog = detectedCatalog
+        // RAW10 at 100 FPS needs the lab hook and the qualified vendor plan.
+        rawBurstBackend = CaptureBackendRegistry.labCameraHooks()?.let { CaptureBackendRegistry.rawBurstBackend(manager) }
         Log.d(
             TAG,
             "> Mode catalog ready: backend=${selectedBackend.id} v${selectedBackend.version}, " +
@@ -561,6 +609,118 @@ class MainActivity : ComponentActivity() {
         takeLabels = labels
         getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putString(PREF_TAKE_LABELS, labels.format()) }
     }
+
+    // ----------------------------------------------------------- RAW10 burst
+
+    private val rawBurstAvailable: Boolean
+        get() = rawBurstBackend != null
+
+    private val rawBurstArmed: Boolean
+        get() = rawBurstMode && rawBurstAvailable
+
+    private fun rawBurstSettings() = RawBurstSettings(rawBurstSeconds, manualExposureNs, manualIso)
+
+    private fun setRawBurstMode(enabled: Boolean) {
+        if (recordingRequestedByUser || rawBurstRunning) return
+        rawBurstMode = enabled
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putBoolean(PREF_RAW_BURST_MODE, enabled) }
+        if (rawBurstArmed) setHeadline(rawBurstArmedText()) else setHeadline(getString(R.string.camera_ready))
+        refreshUi()
+    }
+
+    private fun setRawBurstSeconds(text: String) {
+        val seconds = text.trim().toIntOrNull() ?: return
+        rawBurstSeconds = seconds.coerceIn(RawBurstSettings.MIN_SECONDS, RawBurstSettings.MAX_SECONDS)
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putInt(PREF_RAW_BURST_SECONDS, rawBurstSeconds) }
+        if (rawBurstArmed) setHeadline(rawBurstArmedText())
+        refreshUi()
+    }
+
+    private fun rawBurstArmedText(): String {
+        val settings = rawBurstSettings()
+        return "RAW10 burst ready: ${settings.seconds} s, ${settings.frames} frames, " +
+                "about ${"%.1f".format(settings.estimatedBytes / 1e9)} GB; replaces the previous sequence"
+    }
+
+    /** Closes the video session, runs the proven 100 FPS RAW10 recording, then reopens video. */
+    private fun startRawBurst() {
+        val burstBackend = rawBurstBackend ?: return
+        if (rawBurstRunning || recordingRequestedByUser || rawProbe != null) return
+        val cameraId = burstBackend.preferredCameraId(manager) ?: choice?.cameraId ?: return
+        val settings = rawBurstSettings()
+        rawBurstRunning = true
+        setHeadline("RAW10 burst: closing the video session…")
+        refreshUi()
+        controller.setWanted(false)
+        val deadline = SystemClock.elapsedRealtime() + CAMERA_CLOSE_WAIT_MS
+        fun startWhenClosed() {
+            if (destroyed || !rawBurstRunning) return
+            if (!controller.isCameraClosed && SystemClock.elapsedRealtime() < deadline) {
+                uiHandler.postDelayed(::startWhenClosed, 100)
+                return
+            }
+            Log.i(TAG, "> RAW10 burst from UI: camera=$cameraId, seconds=${settings.seconds}, frames=${settings.frames}, " +
+                    "exposureNs=${settings.exposureNs ?: "auto"}, iso=${settings.iso ?: "auto"}, labels={${takeLabels.format()}}")
+            startRawProbe(
+                settings.request(cameraId),
+                backendOverride = burstBackend,
+                headerExtras = mapOf(
+                    "trigger" to "ui-raw10-burst",
+                    "burstSeconds" to settings.seconds.toString(),
+                    "labels" to takeLabels.format(),
+                    "deviceState" to DeviceStateProbe.snapshot(this)
+                ),
+                onDone = {
+                    val final = burstProbe?.progress()
+                    burstProbe = null
+                    final?.let { showBanner(it.describe(null)) }
+                    rawBurstRunning = false
+                    uiHandler.removeCallbacksAndMessages(null)
+                    if (!destroyed) controller.setWanted(true)
+                    refreshUi()
+                }
+            )
+            burstProbe = rawProbe
+            pollRawProgress()
+        }
+        startWhenClosed()
+    }
+
+    private fun pollRawProgress() {
+        val probe = rawProbe ?: return
+        if (!rawBurstRunning) return
+        val free = runCatching { android.os.StatFs(filesDir.path).availableBytes }.getOrNull()
+        setHeadline(probe.progress().describe(free))
+        uiHandler.postDelayed(::pollRawProgress, 250)
+    }
+
+    // ------------------------------------------------------- manual exposure
+
+    private fun setManualExposure(text: String) {
+        val ms = text.trim().replace(',', '.').toDoubleOrNull()
+        manualExposureNs = ms?.takeIf { it > 0.0 }?.let { (it * 1_000_000).toLong().coerceIn(1_000L, 1_000_000_000L) }
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putLong(PREF_EXPOSURE_NS, manualExposureNs ?: 0L) }
+        scheduleSettingsApply()
+    }
+
+    private fun setManualIso(text: String) {
+        manualIso = text.trim().toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(1_000_000)
+        getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).edit { putInt(PREF_ISO, manualIso ?: 0) }
+        scheduleSettingsApply()
+    }
+
+    /** Restart the video session once typing pauses, not on every keystroke. */
+    private fun scheduleSettingsApply() {
+        uiHandler.removeCallbacksAndMessages(settingsApplyToken)
+        uiHandler.postAtTime({
+            if (!recordingRequestedByUser && !rawBurstRunning && !destroyed) applyCaptureConfig()
+        }, settingsApplyToken, SystemClock.uptimeMillis() + SETTINGS_APPLY_DELAY_MS)
+        refreshUi()
+    }
+
+    /** Settings-sheet exposure and ISO; launch extras win field by field. */
+    private fun settingsIsp(): IspControls =
+        IspControls.parse(exposureNs = manualExposureNs, iso = manualIso, focusDiopters = null, toneCurve = null)
 
     /** The launch extra wins over the settings switch. */
     private fun capturePreset(): CapturePreset =
@@ -702,7 +862,7 @@ class MainActivity : ComponentActivity() {
             options = launch.run,
             explicitMode = mode.explicit,
             zoomRatio = launch.zoomRatio,
-            capture = CapturePresets.resolve(capturePreset(), launch.encoder, launch.isp)
+            capture = CapturePresets.resolve(capturePreset(), launch.encoder, launch.isp.overlaidOn(settingsIsp()))
         )
         activeConfig = config
         captureReady = false
@@ -851,12 +1011,18 @@ class MainActivity : ComponentActivity() {
             controlsEnabled = selectorsEnabled && catalog != null && choice != null &&
                     !recordingRequestedByUser,
             photoEnabled = recorderReady && !photoBusy,
-            recordEnabled = recorderReady && !finalizingRecording,
-            recording = recordingRequestedByUser,
+            recordEnabled = if (rawBurstArmed) !rawBurstRunning else recorderReady && !finalizingRecording,
+            recording = recordingRequestedByUser || rawBurstRunning,
             recordingSinceMs = recordingSinceMs,
             cvPreset = capturePreset() == CapturePreset.CV,
             cvPresetFromLaunch = launch.capturePreset != null,
             takeLabels = takeLabels.values,
+            rawBurstAvailable = rawBurstAvailable,
+            rawBurstMode = rawBurstMode,
+            rawBurstSeconds = rawBurstSeconds,
+            rawBurstEstimate = "%.1f GB".format(rawBurstSettings().estimatedBytes / 1e9),
+            manualExposureMs = manualExposureNs?.let { "%.3f".format(it / 1e6).trimEnd('0').trimEnd('.') }.orEmpty(),
+            manualIso = manualIso?.toString().orEmpty(),
             railOnStart = displayRotationDegrees() == 270
         )
     }
@@ -978,6 +1144,10 @@ class MainActivity : ComponentActivity() {
     // ----------------------------------------------------------------- recording
 
     private fun toggleRecording() {
+        if (rawBurstArmed) {
+            startRawBurst()
+            return
+        }
         if (!controller.isRecorderAvailable) return
         if (recordingRequestedByUser) {
             finalizingRecording = true

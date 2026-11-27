@@ -160,6 +160,11 @@ class CapturePresetTest {
         assertTrue(audit.heldConstant())
         assertEquals(0.2f, audit.lastFocusDiopters())
         assertTrue(audit.summary(), audit.summary().contains("held=3 exposureNs=8000000 iso=3200"))
+        // AE locked while AF still runs: focus moving is not counted as held.
+        audit.record(IspAudit.Frame(aeLock = true, afMode = 3, exposureNs = 8_000_000, iso = 3200, focusDiopters = 1.66f))
+        audit.record(IspAudit.Frame(aeLock = true, afMode = 0, exposureNs = 8_000_000, iso = 3200, focusDiopters = 1.62f))
+        audit.record(IspAudit.Frame(aeLock = true, afMode = 0, exposureNs = 8_000_000, iso = 3200, focusDiopters = 1.62f))
+        assertTrue(audit.summary(), audit.heldConstant())
         // A manual (AE off) frame with a different ISO breaks constancy.
         audit.record(IspAudit.Frame(aeMode = CaptureResult.CONTROL_AE_MODE_OFF, exposureNs = 8_000_000, iso = 100))
         assertFalse(audit.heldConstant())

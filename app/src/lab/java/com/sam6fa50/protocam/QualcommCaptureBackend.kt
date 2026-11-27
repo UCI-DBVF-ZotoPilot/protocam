@@ -18,7 +18,7 @@ import android.util.Range
  * ([ExactRangeMutation]); and every request carries the Qualcomm
  * dynamic-FPS session key (stepping off) plus the calibrated sensor
  * frame-duration override. The public session-parameter and vendor-controls-
- * only alternatives were measured failures (`EXPERIMENTS.md`).
+ * only alternatives were measured failures (`docs/experiments.md`).
  */
 internal object QualcommCaptureBackend : CaptureBackend {
     private const val QUALIFIED_CAMERA_ID = "2"
