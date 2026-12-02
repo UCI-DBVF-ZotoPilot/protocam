@@ -6,7 +6,7 @@ The beacon detector relies on timing, so a late or repeated frame would look lik
 
 **Where it fits:** beacon → **camera (ProtoCam for now)** → detector → pose → MAVLink → ArduPilot.
 Project overview, repo map and decisions:
-[dbvf-beacon docs/overview.md](https://github.com/TEAM_ORG/dbvf-beacon/blob/main/docs/overview.md).
+[dbvf-beacon docs/overview.md](https://github.com/UCI-DBVF-ZotoPilot/dbvf-beacon/blob/main/docs/overview.md).
 
 ## How we got to exact 100 FPS
 
