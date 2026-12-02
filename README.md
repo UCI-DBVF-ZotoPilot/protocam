@@ -1,33 +1,48 @@
 # ProtoCam
 
-**What and why.** ProtoCam is an Android camera app that records 100 FPS video with an exact,
-sensor-timed frame clock. It stands in for the drone's OV9281 camera until that camera is in hand.
-The beacon detector relies on timing, so a late or repeated frame would look like a blink.
+## About
+ProtoCam is an Android camera app that records 100 FPS video with an exact, sensor-timed frame clock. 
+More importantly, it uses the Android Camera framework to get RAW10 images; uncompressed footage that 
+is superior for understanding the recording without compression artifacts. Right now, it's used to emulate
+the ArduCam (based on OV9281) camera until we can actually work with that camera. This app also has shown
+the implications of using a compressed feed that we'll get over USB vs. uncompressed CSI. 
 
-**Where it fits:** beacon → **camera (ProtoCam for now)** → detector → pose → MAVLink → ArduPilot.
-Project overview, repo map and decisions:
+## End Architecture
+beacon -> **camera (ProtoCam for now)** -> detector -> pose -> MAVLink -> ArduPilot
+Decisions that were made:
 [dbvf-beacon docs/overview.md](https://github.com/UCI-DBVF-ZotoPilot/dbvf-beacon/blob/main/docs/overview.md).
 
-## How we got to exact 100 FPS
+## How 100 FPS was attained (extraneous, but extremely interesting so I figured I'd put this in)
 
 1. **The phone wouldn't do it through the normal API.** Android's public camera API only allows
    the high-speed rates a phone advertises (here 120 and 240 FPS), and 100 FPS was not one of them.
-   ([research/hidden-api.md](docs/research/hidden-api.md))
-2. **Two builds from one source.** The **lab** build adjusts the camera's internal frame-rate
+   ([research/hidden-api.md](docs/research/hidden-api.md)).
+2. **Adjusted builds for generality** The **lab** build adjusts the camera's internal frame-rate
    request so it runs at a rate that divides the sensor's line clock exactly (64-100 FPS),
    using hidden and Qualcomm vendor APIs on our test phone (OnePlus CPH2749, camera 2). The **Play**
    build uses only the public API and is audited on every build (`tools/audit-dex.ps1`) so none of
-   the lab code leaks into it.
-3. **Measure, don't trust labels.** Every take logs measured FPS and lost frames. A rate counts as
+   the lab code leaks into it. This was because at the time, I figured it would be interesting to 
+   potentially generalize this into capture software to emulate a camera to a usable degree of accuracy
+3. **Measure exact framerate.** Every take logs measured FPS and lost frames. A rate counts as
    qualified only after 10,000 frame intervals with zero loss.
-4. **The missing-frame mystery was the cellular modem.** Rare single skipped frames, in bursts,
-   turned out to follow the modem's activity. With airplane mode on, a 7-minute 100 FPS run lost
-   nothing. Field takes are shot in airplane mode.
+4. **Qualcomm architecture revealed an interesting bug** There was a bug in the hardware that for 
+   some reason, caused rare single skipped frames, in bursts. It turned turned out to follow the 
+   modem's activity. With airplane mode on, a 7-minute 100 FPS run lost nothing. Field takes are 
+   therefpre, shot in airplane mode. I still don't know why this happens, but I'm willing to chalk it 
+   up to the specific design of this phone's internals. Most of its components are from Qualcomm,
+   allowing a reasonable hypothesis that the internal wiring of these components could cause them to
+   impact each other. The camera subsystem is Qualcomm's Spectra camera subsystem, on-board the 
+   Snapdragon chip, which also houses the CPU, GPU, modem, etc. and these are subsystems known to
+   compete for memory and also communicate through the same interrupt channels, and maybe more
+   relevantly, share power rails. It is entirely possible that somehow, the issue causing the 
+   frame loss was due to a hardware bug pertaining to these shared elements.
    ([experiments.md](docs/experiments.md#airplane-mode-ab-2026-11-17-usb-adb-pc-usb-power))
-5. **The beacon work exposed the encoder.** The first LED clip showed that the default encoder
-   (8 Mbps, a keyframe every second) damaged faint blinks and lost colour. So the lab build gained
+5. **The camera encoder was damaging to visual data.** The first LED clip showed that the default encoder
+   (8 Mbps, a keyframe every second) damaged faint blinks and lost color. So the lab build gained
    encoder controls and a **CV capture preset**: high bitrate, one keyframe per take, and denoising,
-   sharpening and stabilization off, with the camera's settings locked and logged per frame.
+   sharpening and stabilization off, with the camera's settings locked and logged per frame. This 
+   essentially is a control to stop the encoder from further interfering; compression is already
+   damaging as is.
 6. **Matching the drone camera and logging everything.**
    - A GPU stage crops to **1280x800**, the OV9281's format.
    - Each take writes a **sidecar** with per-frame timing, drops and IMU data on the same clock
