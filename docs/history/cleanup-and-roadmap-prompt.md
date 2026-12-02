@@ -844,7 +844,7 @@ the routes listed.
     120 FPS public:  same without capture_backend, with --ei raw_fps 120
     ```
 
-    `tools/run-capture.ps1 -Serial REDACTED-SERIAL -Flavor lab -Extras "..."`
+    `tools/run-capture.ps1 -Serial <adb-serial> -Flavor lab -Extras "..."`
     runs any of these.
 
     Where things are:

@@ -28,3 +28,4 @@ __pycache__/
 *.mp4
 *.raw
 *.dng
+/.idea/deploymentTargetSelector.xml
