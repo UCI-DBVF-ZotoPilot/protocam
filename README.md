@@ -9,8 +9,9 @@ the implications of using a compressed feed that we'll get over USB vs. uncompre
 
 ## End Architecture
 beacon -> **camera (ProtoCam for now)** -> detector -> pose -> MAVLink -> ArduPilot
-Decisions that were made:
-[dbvf-beacon docs/overview.md](https://github.com/UCI-DBVF-ZotoPilot/dbvf-beacon/blob/main/docs/overview.md).
+
+Project overview and decisions: [↗ dbvf-beacon: overview](https://github.com/UCI-DBVF-ZotoPilot/dbvf-beacon/blob/main/docs/overview.md).
+The detector that reads this footage: [↗ dbvf-beacon: detector](https://github.com/UCI-DBVF-ZotoPilot/dbvf-beacon/tree/main/detector).
 
 ## How 100 FPS was attained (extraneous, but extremely interesting so I figured I'd put this in)
 
@@ -26,9 +27,9 @@ Decisions that were made:
 3. **Measure exact framerate.** Every take logs measured FPS and lost frames. A rate counts as
    qualified only after 10,000 frame intervals with zero loss.
 4. **Qualcomm architecture revealed an interesting bug** There was a bug in the hardware that for 
-   some reason, caused rare single skipped frames, in bursts. It turned turned out to follow the 
+   some reason, caused rare single skipped frames, in bursts. It turned out to follow the 
    modem's activity. With airplane mode on, a 7-minute 100 FPS run lost nothing. Field takes are 
-   therefpre, shot in airplane mode. I still don't know why this happens, but I'm willing to chalk it 
+   therefore shot in airplane mode. I still don't know why this happens, but I'm willing to chalk it 
    up to the specific design of this phone's internals. Most of its components are from Qualcomm,
    allowing a reasonable hypothesis that the internal wiring of these components could cause them to
    impact each other. The camera subsystem is Qualcomm's Spectra camera subsystem, on-board the 
@@ -86,22 +87,12 @@ docs/
   history/           agent prompts and hand-overs, kept for the record
 ```
 
-## Status
+## Status and next
 
-- **Measured on the phone:**
-  - lab build, camera 2: exact 100 FPS (every gap 10.000 ms) with 0 lost frames in 60 s takes,
-    in airplane mode;
-  - CV capture preset and take sidecars (frames, drops and IMU joined on the sensor clock);
-  - RAW10 at 100 FPS via launch extras (1000/1000 frames).
-- **Built, not yet run on the phone:**
-  - RAW10 burst and manual exposure/ISO from the UI;
-  - drop provenance and the GPU stress test.
+- **Measured:** exact 100 FPS with 0 lost frames in 60 s takes (airplane mode), the CV preset,
+  take sidecars, and RAW10 via launch extras (1000/1000 frames).
+- **Built, not yet run on the phone:** the RAW10 burst and manual exposure from the UI.
+- **Next:** device-check those; lossless takes for beacon measurements; finish the GPU split
+  ([docs/code-review.md](docs/code-review.md)).
 
-## Next steps
-
-1. Device-check the UI RAW10 burst (5-10 s, 0 drops) and manual exposure.
-2. Lossless Y8 or RAW10 region-of-interest takes for beacon measurements (P0-3).
-3. The remaining GPU pipeline split ([docs/code-review.md](docs/code-review.md)).
-
-**Data:** take files and RAW sequences stay on the phone or the lab PC (`test-logs/` and
-`snapshots/` are gitignored). Copying RAW frames off the phone is a deliberate, confirmed step.
+Footage and RAW sequences never go in git.
